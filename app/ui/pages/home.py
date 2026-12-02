@@ -1,58 +1,73 @@
 from __future__ import annotations
 
+import ntpath
 from datetime import datetime
 
-from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QVBoxLayout
+from PySide6.QtWidgets import QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
 
 from app.core.categorizer import Category
-from app.core.storage_analyzer import category_totals
 from app.ui import icons
 from app.ui.components.charts import DonutChart
+from app.ui.components.empty import no_data_card
 from app.ui.components.page import Page
-from app.ui.components.widgets import Button, Card, ListRow, Notice, StatTile, label
+from app.ui.components.scan_strip import make_scan_button
+from app.ui.components.widgets import Card, ListRow, StatTile, clear_layout, label
+from app.ui.state import AppState
 from app.ui.theme import CATEGORY_COLORS, theme
-from app.utils import sample_data as sd
 from app.utils.helpers import format_size, relative_time
+
+STATUS_TEXT = {"completed": "Scanned", "cancelled": "Cancelled scan of", "failed": "Failed scan of",
+               "interrupted": "Interrupted scan of"}
 
 
 class HomePage(Page):
-    def __init__(self) -> None:
+    def __init__(self, state: AppState) -> None:
         h = datetime.now().hour
         greet = "Good morning" if h < 12 else "Good afternoon" if h < 18 else "Good evening"
-        super().__init__("Home", f"{greet}. Here’s an overview of your files.",
-                         actions=[Button("Scan Folder", "primary", "refresh").unavailable("Phase 2")])
-        self.body.addWidget(Notice("Showing sample data. Real scanning and indexing arrive in Phase 2."))
+        super().__init__("Home", f"{greet}. Here’s an overview of your files.", actions=[make_scan_button(state)])
+        self.state, self.db = state, state.db
+        host = QWidget()
+        self.content = QVBoxLayout(host)
+        self.content.setContentsMargins(0, 0, 0, 0)
+        self.content.setSpacing(16)
+        self.body.addWidget(host)
+        self.body.addStretch(1)
+        self.refresh()
 
-        files = sd.FILES
-        totals = category_totals(files)
-        groups = sd.duplicate_groups()
+    def refresh(self) -> None:
+        clear_layout(self.content)
+        st = self.db.stats()
+        if st["count"] == 0:
+            self.content.addWidget(no_data_card(self.state))
+            return
+        scans = [s for s in self.db.recent_scans(8) if s.status == "completed"]
+        last = scans[0] if scans else None
+
         stats = QHBoxLayout()
         stats.setSpacing(14)
         for title, val, cap in (
-            ("Indexed files", f"{len(files):,}", f"across {len({f.folder for f in files})} folders"),
-            ("Storage used", format_size(sum(f.size for f in files)), "by indexed files"),
-            ("Duplicates", f"{sum(len(g.files) - 1 for g in groups)}", f"{format_size(sum(g.recoverable for g in groups))} recoverable"),
-            ("Last scan", relative_time(sd.ACTIVITY[0][2]), "Downloads folder"),
+            ("Indexed files", f"{st['count']:,}", f"across {st['folders']:,} folder{'s' if st['folders'] != 1 else ''}"),
+            ("Storage used", format_size(st["size"]), "by indexed files"),
+            ("Duplicates", "—", "Detection arrives in Phase 3"),
+            ("Last scan", relative_time(last.finished or last.started) if last else "—",
+             (ntpath.basename(last.root.rstrip("\\/")) or last.root) if last else ""),
         ):
-            t = StatTile(title, val, cap)
-            stats.addWidget(t, 1)
-        self.body.addLayout(stats)
+            stats.addWidget(StatTile(title, val, cap), 1)
+        self.content.addLayout(stats)
 
+        totals = self.db.category_totals()
         mid = QGridLayout()
         mid.setHorizontalSpacing(14)
         mid.setColumnStretch(0, 5)
         mid.setColumnStretch(1, 4)
-
-        # storage by category
         card = Card()
         card.lay.addWidget(label("Storage by category", "section"))
         row = QHBoxLayout()
         row.setSpacing(24)
         donut = DonutChart()
         donut.setFixedSize(210, 210)
-        total = sum(s for _, s in totals.values())
         donut.set_data([(c.label, totals[c][1], CATEGORY_COLORS[c.value]) for c in Category],
-                       format_size(total), "total")
+                       format_size(st["size"]), "total")
         row.addWidget(donut)
         legend = QVBoxLayout()
         legend.setSpacing(6)
@@ -64,33 +79,34 @@ class HomePage(Page):
             sw.setStyleSheet(f"background:{CATEGORY_COLORS[c.value]};border-radius:4px;")
             r.addWidget(sw)
             r.addWidget(label(c.label), 1)
-            r.addWidget(label(format_size(totals[c][1]), "caption"))
+            r.addWidget(label(f"{totals[c][0]:,}  ·  {format_size(totals[c][1])}", "caption"))
             legend.addLayout(r)
         row.addLayout(legend, 1)
         card.lay.addLayout(row)
         mid.addWidget(card, 0, 0)
 
-        # recently modified
         rc = Card(12)
+        rc.lay.setSpacing(0)
         t = label("Recently modified", "section")
         t.setContentsMargins(8, 8, 0, 4)
         rc.lay.addWidget(t)
-        rc.lay.setSpacing(0)
-        for f in sorted(files, key=lambda f: f.modified, reverse=True)[:6]:
-            r = ListRow(icons.CATEGORY_ICON[f.category], CATEGORY_COLORS[f.category.value], f.name,
-                        f.folder, relative_time(f.modified))
+        for f in self.db.recent(6):
+            r = ListRow(icons.CATEGORY_ICON[f.category], CATEGORY_COLORS[f.category.value], f.name, f.folder,
+                        relative_time(f.modified))
             r.clicked.connect(lambda fid=f.id: self.navigate.emit("files", fid))
             rc.lay.addWidget(r)
         mid.addWidget(rc, 0, 1)
-        self.body.addLayout(mid)
+        self.content.addLayout(mid)
 
-        # activity
         ac = Card(12)
+        ac.lay.setSpacing(0)
         t = label("Recent activity", "section")
         t.setContentsMargins(8, 8, 0, 4)
         ac.lay.addWidget(t)
-        ac.lay.setSpacing(0)
-        for ic, text, when in sd.ACTIVITY:
-            ac.lay.addWidget(ListRow(ic, theme().c["accent"], text, "", relative_time(when), clickable=False))
-        self.body.addWidget(ac)
-        self.body.addStretch(1)
+        for s in self.db.recent_scans(5):
+            when = s.finished or s.started
+            detail = f"{s.files_seen:,} files · {s.added:,} new · {s.updated:,} updated · {s.removed:,} removed"
+            ac.lay.addWidget(ListRow("refresh" if s.status == "completed" else "info", theme().c["accent"],
+                                     f"{STATUS_TEXT.get(s.status, 'Scanned')} {s.root}", detail,
+                                     relative_time(when), clickable=False))
+        self.content.addWidget(ac)

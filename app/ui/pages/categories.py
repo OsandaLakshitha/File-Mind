@@ -1,15 +1,16 @@
 from __future__ import annotations
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QVBoxLayout
+from PySide6.QtWidgets import QFrame, QGridLayout, QHBoxLayout, QVBoxLayout, QWidget
 
 from app.core.categorizer import Category
-from app.core.storage_analyzer import category_totals
 from app.ui import icons
+from app.ui.components.empty import no_data_card
 from app.ui.components.page import Page
-from app.ui.components.widgets import Card, ListRow, TintedIcon, label, repolish, clear_layout
+from app.ui.components.scan_strip import make_scan_button
+from app.ui.components.widgets import Card, ListRow, TintedIcon, clear_layout, label, repolish
+from app.ui.state import AppState
 from app.ui.theme import CATEGORY_COLORS
-from app.utils import sample_data as sd
 from app.utils.helpers import format_size, relative_time
 
 
@@ -36,21 +37,40 @@ class CategoryTile(QFrame):
 
 
 class CategoriesPage(Page):
-    def __init__(self) -> None:
-        super().__init__("Categories", "Files grouped by type. Add extensions anytime — the rules are extensible.")
+    def __init__(self, state: AppState) -> None:
+        super().__init__("Categories", "Files grouped by type. Rules are extensible in app/core/categorizer.py.",
+                         actions=[make_scan_button(state)])
+        self.state, self.db = state, state.db
         self.current = Category.DOCUMENTS
-        totals = category_totals(sd.FILES)
+        self.tiles: dict[Category, CategoryTile] = {}
+        host = QWidget()
+        self.content = QVBoxLayout(host)
+        self.content.setContentsMargins(0, 0, 0, 0)
+        self.content.setSpacing(16)
+        self.body.addWidget(host)
+        self.body.addStretch(1)
+        self.refresh()
+
+    def crumbs(self) -> list[str]:
+        return ["Categories", self.current.label] if self.tiles else ["Categories"]
+
+    def refresh(self) -> None:
+        clear_layout(self.content)
+        self.tiles = {}
+        totals = self.db.category_totals()
+        if sum(n for n, _ in totals.values()) == 0:
+            self.content.addWidget(no_data_card(self.state))
+            self.crumbs_changed.emit()
+            return
         grid = QGridLayout()
         grid.setSpacing(14)
-        self.tiles: dict[Category, CategoryTile] = {}
         for i, c in enumerate(Category):
             t = CategoryTile(c, *totals[c], self.select)
             self.tiles[c] = t
             grid.addWidget(t, i // 4, i % 4)
         for col in range(4):
             grid.setColumnStretch(col, 1)
-        self.body.addLayout(grid)
-
+        self.content.addLayout(grid)
         row = QHBoxLayout()
         row.setSpacing(14)
         self.largest, self.recent = Card(12), Card(12)
@@ -60,26 +80,23 @@ class CategoriesPage(Page):
             t.setContentsMargins(8, 8, 0, 4)
             card.lay.addWidget(t)
             row.addWidget(card, 1)
-        self.body.addLayout(row)
-        self.body.addStretch(1)
-        self.select(Category.DOCUMENTS)
-
-    def crumbs(self) -> list[str]:
-        return ["Categories", self.current.label]
+        self.content.addLayout(row)
+        self.select(self.current)
 
     def select(self, cat: Category) -> None:
         self.current = cat
         for c, t in self.tiles.items():
             t.set_selected(c == cat)
-        files = [f for f in sd.FILES if f.category == cat]
         for card, items, trailing in (
-            (self.largest, sorted(files, key=lambda f: -f.size)[:6], lambda f: format_size(f.size)),
-            (self.recent, sorted(files, key=lambda f: f.created, reverse=True)[:6], lambda f: relative_time(f.created)),
+            (self.largest, self.db.largest(6, cat), lambda f: format_size(f.size)),
+            (self.recent, self.db.recent(6, "created", cat), lambda f: relative_time(f.created)),
         ):
             while card.lay.count() > 1:
                 it = card.lay.takeAt(1)
                 if it.widget():
                     it.widget().deleteLater()
+            if not items:
+                card.lay.addWidget(label(f"No {cat.label.lower()} files indexed.", "caption"))
             for f in items:
                 r = ListRow(icons.CATEGORY_ICON[cat], CATEGORY_COLORS[cat.value], f.name, f.folder, trailing(f))
                 r.clicked.connect(lambda fid=f.id: self.navigate.emit("files", fid))

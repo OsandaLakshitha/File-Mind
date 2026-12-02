@@ -152,6 +152,7 @@ QFrame#tile:hover {{ border-color: {c['border_strong']}; }}
 QFrame#tile[selected="true"] {{ border: 1.5px solid {c['accent']}; }}
 QFrame#listRow {{ background: transparent; border-radius: 8px; }}
 QFrame#listRow[clickable="true"]:hover {{ background: {c['hover']}; }}
+QFrame#scanStrip {{ background: {c['surface_alt']}; border-bottom: 1px solid {c['border']}; }}
 QFrame#divider {{ background: {c['border']}; border: none; min-height: 1px; max-height: 1px; }}
 QFrame#segmented {{ background: {c['surface_alt']}; border: 1px solid {c['border']}; border-radius: 9px; }}
 QPushButton[segment="true"] {{ background: transparent; border: 1px solid transparent; border-radius: 7px;

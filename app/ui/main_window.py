@@ -10,7 +10,9 @@ from PySide6.QtWidgets import (QApplication, QGraphicsOpacityEffect, QHBoxLayout
 
 from app.ui import icons
 from app.ui.components.page import Page
+from app.ui.components.scan_strip import ScanStrip
 from app.ui.components.sidebar import Sidebar
+from app.ui.state import AppState
 from app.ui.components.widgets import Button, label
 from app.ui.pages.all_files import AllFilesPage
 from app.ui.pages.analytics import AnalyticsPage
@@ -76,8 +78,9 @@ class TopBar(QWidget):
 
 
 class MainWindow(QMainWindow):
-    def __init__(self) -> None:
+    def __init__(self, state: AppState) -> None:
         super().__init__()
+        self.state = state
         self.setWindowTitle("FileMind")
         self.setWindowIcon(icons.app_icon())
         self.resize(1320, 840)
@@ -96,14 +99,16 @@ class MainWindow(QMainWindow):
         right.setSpacing(0)
         self.topbar = TopBar()
         right.addWidget(self.topbar)
+        self.scan_strip = ScanStrip(state)
+        right.addWidget(self.scan_strip)
         self.stack = QStackedWidget()
         right.addWidget(self.stack, 1)
         h.addLayout(right, 1)
 
         self.pages: dict[str, Page] = {
-            "home": HomePage(), "files": AllFilesPage(), "categories": CategoriesPage(), "search": SearchPage(),
-            "duplicates": DuplicatesPage(), "organizer": OrganizerPage(), "analytics": AnalyticsPage(),
-            "settings": SettingsPage(self.set_theme_mode),
+            "home": HomePage(state), "files": AllFilesPage(state), "categories": CategoriesPage(state),
+            "search": SearchPage(state), "duplicates": DuplicatesPage(), "organizer": OrganizerPage(),
+            "analytics": AnalyticsPage(state), "settings": SettingsPage(self.set_theme_mode, state),
         }
         self._keys = list(self.pages)
         for key, page in self.pages.items():
@@ -115,6 +120,7 @@ class MainWindow(QMainWindow):
         self.topbar.search.returnPressed.connect(self._global_search)
         self.topbar.theme_btn.clicked.connect(self._toggle_theme)
         theme().changed.connect(self._apply_theme)
+        state.data_changed.connect(self._refresh_pages)
 
         for i, key in enumerate(self._keys[:8], 1):
             QShortcut(QKeySequence(f"Ctrl+{i}"), self, activated=lambda k=key: self.go(k))
@@ -134,7 +140,7 @@ class MainWindow(QMainWindow):
         self.sidebar.set_current(key, animate)
         self._refresh_crumbs()
         if key == "files" and payload is not None:
-            page.select_file(payload)
+            page.focus_file(payload)
         if changed and animate:
             self._fade(page)
         self.s.last_page = key
@@ -151,6 +157,12 @@ class MainWindow(QMainWindow):
         a.finished.connect(lambda: w.setGraphicsEffect(None))
         a.start(QPropertyAnimation.DeleteWhenStopped)
         self._anim = a
+
+    def _refresh_pages(self) -> None:
+        for page in self.pages.values():
+            if hasattr(page, "refresh"):
+                page.refresh()
+        self._refresh_crumbs()
 
     def _refresh_crumbs(self) -> None:
         page = self.stack.currentWidget()
@@ -183,5 +195,6 @@ class MainWindow(QMainWindow):
         app.setStyleSheet(build_qss())
 
     def closeEvent(self, e) -> None:  # noqa: N802
+        self.state.shutdown()
         save_settings()
         super().closeEvent(e)

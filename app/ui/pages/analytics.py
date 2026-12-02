@@ -1,32 +1,53 @@
 from __future__ import annotations
 
-from PySide6.QtWidgets import QGridLayout
+import ntpath
+
+from PySide6.QtWidgets import QGridLayout, QVBoxLayout, QWidget
 
 from app.core.categorizer import Category
-from app.core.storage_analyzer import category_totals, folder_totals
 from app.ui import icons
 from app.ui.components.charts import HBarChart, LineChart
+from app.ui.components.empty import no_data_card
 from app.ui.components.page import Page
-from app.ui.components.widgets import Card, ListRow, Notice, StatTile, label
+from app.ui.components.scan_strip import make_scan_button
+from app.ui.components.widgets import Card, ListRow, StatTile, clear_layout, label
+from app.ui.state import AppState
 from app.ui.theme import CATEGORY_COLORS, theme
-from app.utils import sample_data as sd
 from app.utils.helpers import format_size
 
 
-class AnalyticsPage(Page):
-    def __init__(self) -> None:
-        super().__init__("Storage Analytics", "Where your space goes, and how it has changed.")
-        self.body.addWidget(Notice("Showing sample data. Trends are built from scan history once scanning arrives in Phase 2."))
-        files = sd.FILES
-        totals = category_totals(files)
+def short_folder(path: str) -> str:
+    parts = [p for p in path.replace("/", "\\").split("\\") if p]
+    return "\\".join(parts[-2:]) if len(parts) > 1 else (parts[0] if parts else path)
 
+
+class AnalyticsPage(Page):
+    def __init__(self, state: AppState) -> None:
+        super().__init__("Storage Analytics", "Where your space goes, and how it has changed.",
+                         actions=[make_scan_button(state)])
+        self.state, self.db = state, state.db
+        host = QWidget()
+        self.content = QVBoxLayout(host)
+        self.content.setContentsMargins(0, 0, 0, 0)
+        self.content.setSpacing(16)
+        self.body.addWidget(host)
+        self.body.addStretch(1)
+        self.refresh()
+
+    def refresh(self) -> None:
+        clear_layout(self.content)
+        st = self.db.stats()
+        if st["count"] == 0:
+            self.content.addWidget(no_data_card(self.state))
+            return
+        totals = self.db.category_totals()
+        biggest = self.db.largest(1)[0]
+        top_cat = max(Category, key=lambda c: totals[c][1])
         g = QGridLayout()
         g.setSpacing(14)
-        for i, (t, v, c) in enumerate((("Total indexed storage", format_size(sum(f.size for f in files)), f"{len(files):,} files"),
-                                       ("Largest category", max(Category, key=lambda c: totals[c][1]).label,
-                                        format_size(max(s for _, s in totals.values()))),
-                                       ("Largest file", format_size(max(f.size for f in files)),
-                                        max(files, key=lambda f: f.size).name))):
+        for i, (t, v, c) in enumerate((("Total indexed storage", format_size(st["size"]), f"{st['count']:,} files"),
+                                       ("Largest category", top_cat.label, format_size(totals[top_cat][1])),
+                                       ("Largest file", format_size(biggest.size), biggest.name))):
             g.addWidget(StatTile(t, v, c), 0, i)
 
         card = Card()
@@ -40,16 +61,20 @@ class AnalyticsPage(Page):
         card2 = Card()
         card2.lay.addWidget(label("Largest folders", "section"))
         fb = HBarChart()
-        fb.set_rows([(f.replace("C:\\Users\\Alex\\", ""), s, theme().c["accent"], format_size(s))
-                     for f, s in folder_totals(files, 7)])
+        fb.set_rows([(short_folder(f), s, theme().c["accent"], format_size(s)) for f, s in self.db.folder_totals(7)])
         card2.lay.addWidget(fb)
         g.addWidget(card2, 1, 2)
 
         card3 = Card()
         card3.lay.addWidget(label("Storage over time", "section"))
-        line = LineChart()
-        line.set_points(sd.trend())
-        card3.lay.addWidget(line)
+        trend = self.db.trend()
+        if len(trend) >= 2:
+            line = LineChart()
+            line.set_points([(d.strftime("%d %b"), v) for d, v in trend])
+            card3.lay.addWidget(line)
+        else:
+            card3.lay.addWidget(label("Your history builds up with each scan. Scan again later (or after adding "
+                                      "files) to see how your storage changes.", "caption", wrap=True))
         g.addWidget(card3, 2, 0, 1, 3)
 
         card4 = Card(12)
@@ -57,7 +82,7 @@ class AnalyticsPage(Page):
         t = label("Largest files", "section")
         t.setContentsMargins(8, 8, 0, 4)
         card4.lay.addWidget(t)
-        for f in sorted(files, key=lambda f: -f.size)[:8]:
+        for f in self.db.largest(8):
             r = ListRow(icons.CATEGORY_ICON[f.category], CATEGORY_COLORS[f.category.value], f.name, f.folder,
                         format_size(f.size))
             r.clicked.connect(lambda fid=f.id: self.navigate.emit("files", fid))
@@ -65,5 +90,4 @@ class AnalyticsPage(Page):
         g.addWidget(card4, 3, 0, 1, 3)
         for c in range(3):
             g.setColumnStretch(c, 1)
-        self.body.addLayout(g)
-        self.body.addStretch(1)
+        self.content.addLayout(g)

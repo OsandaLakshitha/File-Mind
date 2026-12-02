@@ -1,32 +1,72 @@
 from __future__ import annotations
 
-from PySide6.QtCore import (QAbstractTableModel, QItemSelectionModel, QModelIndex, QSize, QSortFilterProxyModel, Qt)
+from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSize, QTimer, Qt, QItemSelectionModel
 from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLineEdit, QTableView,
                                QVBoxLayout, QWidget)
 
 from app.core.categorizer import Category
-from app.database.models import FileRecord
+from app.database.database import Database
+from app.database.models import FileFilter, FileRecord
 from app.ui import icons
+from app.ui.components.empty import no_data_card
 from app.ui.components.page import Page
-from app.ui.components.widgets import (Button, Card, EmptyState, ElidedLabel, TintedIcon, divider, label)
+from app.ui.components.scan_strip import make_scan_button
+from app.ui.components.widgets import Card, EmptyState, TintedIcon, divider, label
+from app.ui.state import AppState
 from app.ui.theme import CATEGORY_COLORS
-from app.utils import sample_data as sd
 from app.utils.helpers import format_date, format_size
 
 COLUMNS = ["Name", "Kind", "Size", "Modified", "Location"]
+SORT_KEYS = ["name", "kind", "size", "modified", "location"]
 
 
-class FilesModel(QAbstractTableModel):
-    def __init__(self, files: list[FileRecord]) -> None:
+class FilesQueryModel(QAbstractTableModel):
+    """Pages rows from SQLite on demand, so the table stays fast with very large libraries."""
+    PAGE = 500
+
+    def __init__(self, db: Database) -> None:
         super().__init__()
-        self._f = files
+        self.db = db
+        self.filter = FileFilter()
+        self.sort_col, self.order = 3, Qt.DescendingOrder
+        self.rows: list[FileRecord] = []
+        self.total, self.total_size = 0, 0
         self._icons = {c: icons.icon(icons.CATEGORY_ICON[c], CATEGORY_COLORS[c.value], 18) for c in Category}
 
+    def reload(self) -> None:
+        self.beginResetModel()
+        self.rows = []
+        self.total, self.total_size = self.db.count(self.filter)
+        self.endResetModel()
+        if self.total:
+            self.fetchMore(QModelIndex())
+
+    def set_filter(self, f: FileFilter) -> None:
+        self.filter = f
+        self.reload()
+
+    def sort(self, column: int, order=Qt.AscendingOrder) -> None:
+        self.sort_col, self.order = column, order
+        self.reload()
+
+    def canFetchMore(self, parent=QModelIndex()) -> bool:  # noqa: N802
+        return not parent.isValid() and len(self.rows) < self.total
+
+    def fetchMore(self, parent=QModelIndex()) -> None:  # noqa: N802
+        recs = self.db.query_files(self.filter, SORT_KEYS[self.sort_col], self.order == Qt.DescendingOrder,
+                                   self.PAGE, len(self.rows))
+        if not recs:
+            self.total = len(self.rows)
+            return
+        self.beginInsertRows(QModelIndex(), len(self.rows), len(self.rows) + len(recs) - 1)
+        self.rows.extend(recs)
+        self.endInsertRows()
+
     def record(self, row: int) -> FileRecord:
-        return self._f[row]
+        return self.rows[row]
 
     def rowCount(self, parent=QModelIndex()) -> int:  # noqa: N802
-        return 0 if parent.isValid() else len(self._f)
+        return 0 if parent.isValid() else len(self.rows)
 
     def columnCount(self, parent=QModelIndex()) -> int:  # noqa: N802
         return len(COLUMNS)
@@ -34,43 +74,19 @@ class FilesModel(QAbstractTableModel):
     def headerData(self, s, o, role=Qt.DisplayRole):  # noqa: N802
         if o == Qt.Horizontal and role == Qt.DisplayRole:
             return COLUMNS[s]
-        if o == Qt.Horizontal and role == Qt.TextAlignmentRole and s == 2:
-            return int(Qt.AlignRight | Qt.AlignVCenter)
+        if o == Qt.Horizontal and role == Qt.TextAlignmentRole:
+            return int((Qt.AlignRight if s == 2 else Qt.AlignLeft) | Qt.AlignVCenter)
 
     def data(self, idx: QModelIndex, role=Qt.DisplayRole):
-        f, col = self._f[idx.row()], idx.column()
+        f, col = self.rows[idx.row()], idx.column()
         if role == Qt.DisplayRole:
             return (f.name, f.kind, format_size(f.size), format_date(f.modified), f.folder)[col]
         if role == Qt.DecorationRole and col == 0:
             return self._icons[f.category]
-        if role == Qt.UserRole:
-            return (f.name.lower(), f.kind, f.size, f.modified.timestamp(), f.folder.lower())[col]
         if role == Qt.TextAlignmentRole and col == 2:
             return int(Qt.AlignRight | Qt.AlignVCenter)
         if role == Qt.ToolTipRole and col in (0, 4):
             return f.path
-
-
-class FilesProxy(QSortFilterProxyModel):
-    def __init__(self) -> None:
-        super().__init__()
-        self.setSortRole(Qt.UserRole)
-        self._cat: Category | None = None
-        self._text = ""
-
-    def set_category(self, c: Category | None) -> None:
-        self._cat = c
-        self.invalidateFilter()
-
-    def set_text(self, t: str) -> None:
-        self._text = t.strip().lower()
-        self.invalidateFilter()
-
-    def filterAcceptsRow(self, row: int, parent) -> bool:  # noqa: N802
-        f = self.sourceModel().record(row)
-        if self._cat and f.category != self._cat:
-            return False
-        return not self._text or self._text in f.name.lower()
 
 
 class Inspector(Card):
@@ -130,17 +146,24 @@ class Inspector(Card):
 
 
 class AllFilesPage(Page):
-    def __init__(self) -> None:
+    def __init__(self, state: AppState) -> None:
         super().__init__("All Files", "Everything FileMind has indexed.", scroll=False,
-                         actions=[Button("Scan Folder", "primary", "refresh").unavailable("Phase 2")])
-        self.model = FilesModel(sd.FILES)
-        self.proxy = FilesProxy()
-        self.proxy.setSourceModel(self.model)
+                         actions=[make_scan_button(state)])
+        self.state = state
+        self.model = FilesQueryModel(state.db)
+
+        self.empty = no_data_card(state)
+        self.body.addWidget(self.empty)
+        self.main = QWidget()
+        outer = QVBoxLayout(self.main)
+        outer.setContentsMargins(0, 0, 0, 0)
+        outer.setSpacing(14)
+        self.body.addWidget(self.main, 1)
 
         bar = QHBoxLayout()
         bar.setSpacing(10)
         self.filter = QLineEdit()
-        self.filter.setPlaceholderText("Filter by name")
+        self.filter.setPlaceholderText("Filter by name or .extension")
         self.filter.setClearButtonEnabled(True)
         self.filter.setFixedWidth(260)
         self.cat = QComboBox()
@@ -153,55 +176,65 @@ class AllFilesPage(Page):
         bar.addWidget(self.cat)
         bar.addStretch(1)
         bar.addWidget(self.count)
-        self.body.addLayout(bar)
+        outer.addLayout(bar)
 
         row = QHBoxLayout()
         row.setSpacing(14)
         self.table = QTableView()
-        self.table.setModel(self.proxy)
+        self.table.setModel(self.model)
         self.table.setSelectionBehavior(QAbstractItemView.SelectRows)
         self.table.setSelectionMode(QAbstractItemView.ExtendedSelection)
         self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
         self.table.setShowGrid(False)
         self.table.setSortingEnabled(True)
         self.table.setWordWrap(False)
+        self.table.setIconSize(QSize(18, 18))
         self.table.verticalHeader().hide()
         self.table.verticalHeader().setDefaultSectionSize(36)
-        self.table.horizontalHeader().setHighlightSections(False)
-        self.table.horizontalHeader().setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
-        self.table.horizontalHeader().setSectionResizeMode(0, QHeaderView.Stretch)
-        for i, w in ((1, 86), (2, 78), (3, 162)):
-            self.table.horizontalHeader().setSectionResizeMode(i, QHeaderView.Interactive)
+        hh = self.table.horizontalHeader()
+        hh.setHighlightSections(False)
+        hh.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
+        hh.setSectionResizeMode(0, QHeaderView.Stretch)
+        for i, w in ((1, 86), (2, 78), (3, 162), (4, 150)):
+            hh.setSectionResizeMode(i, QHeaderView.Interactive)
             self.table.setColumnWidth(i, w)
-        self.table.horizontalHeader().setSectionResizeMode(4, QHeaderView.Interactive)
-        self.table.setColumnWidth(4, 150)
-        self.table.setIconSize(QSize(18, 18))
         self.table.sortByColumn(3, Qt.DescendingOrder)
         card = Card(8)
         card.lay.addWidget(self.table)
         row.addWidget(card, 1)
         self.inspector = Inspector()
         row.addWidget(self.inspector)
-        self.body.addLayout(row, 1)
+        outer.addLayout(row, 1)
 
-        self.filter.textChanged.connect(self._refilter)
-        self.cat.currentIndexChanged.connect(self._refilter)
+        self._timer = QTimer(self, singleShot=True, interval=200)
+        self._timer.timeout.connect(self._apply_filter)
+        self.filter.textChanged.connect(lambda _: self._timer.start())
+        self.cat.currentIndexChanged.connect(lambda _: self._apply_filter())
+        self.model.modelReset.connect(self._after_reset)
+        self.model.rowsInserted.connect(lambda *_: self._update_count())
         self.table.selectionModel().selectionChanged.connect(self._on_select)
-        self._update_count()
+        self.refresh()
 
-    def _refilter(self) -> None:
-        self.proxy.set_text(self.filter.text())
-        self.proxy.set_category(self.cat.currentData())
+    def refresh(self) -> None:
+        has = self.state.db.stats()["count"] > 0
+        self.empty.setVisible(not has)
+        self.main.setVisible(has)
+        self._apply_filter()
+
+    def _apply_filter(self) -> None:
+        self.model.set_filter(FileFilter(text=self.filter.text(), category=self.cat.currentData()))
+
+    def _after_reset(self) -> None:
+        self.inspector.clear()
         self._update_count()
 
     def _update_count(self) -> None:
-        n = self.proxy.rowCount()
-        total = sum(self.model.record(self.proxy.mapToSource(self.proxy.index(i, 0)).row()).size for i in range(n))
-        self.count.setText(f"{n:,} files · {format_size(total)}")
+        m = self.model
+        self.count.setText(f"{m.total:,} files · {format_size(m.total_size)}" if m.total
+                           else "No files match")
 
     def _on_select(self) -> None:
-        rows = self.table.selectionModel().selectedRows()
-        recs = [self.model.record(self.proxy.mapToSource(i).row()) for i in rows]
+        recs = [self.model.record(i.row()) for i in self.table.selectionModel().selectedRows()]
         if not recs:
             self.inspector.clear()
         elif len(recs) == 1:
@@ -209,13 +242,22 @@ class AllFilesPage(Page):
         else:
             self.inspector.show_multi(recs)
 
-    def select_file(self, file_id: int) -> None:
-        self.filter.clear()
+    def focus_file(self, file_id: int) -> None:
+        """Show one specific file: filter to its exact name, then select it."""
+        rec = self.state.db.get_file(file_id)
+        if not rec:
+            return
+        self._timer.stop()
+        self.cat.blockSignals(True)
         self.cat.setCurrentIndex(0)
-        for r in range(self.model.rowCount()):
-            if self.model.record(r).id == file_id:
-                idx = self.proxy.mapFromSource(self.model.index(r, 0))
-                self.table.selectionModel().select(
-                    idx, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
+        self.cat.blockSignals(False)
+        self.filter.blockSignals(True)
+        self.filter.setText(rec.name)
+        self.filter.blockSignals(False)
+        self._apply_filter()
+        for r, f in enumerate(self.model.rows):
+            if f.id == file_id:
+                idx = self.model.index(r, 0)
+                self.table.selectionModel().select(idx, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
                 self.table.scrollTo(idx, QAbstractItemView.PositionAtCenter)
                 return

@@ -1,9 +1,9 @@
 """Plain data objects shared between layers."""
 from __future__ import annotations
 
+import ntpath
 from dataclasses import dataclass
 from datetime import datetime
-from pathlib import PureWindowsPath
 
 from app.core.categorizer import Category
 
@@ -17,17 +17,18 @@ class FileRecord:
     modified: datetime
     category: Category
 
+    # ntpath understands both "\" and "/" so records behave the same everywhere.
     @property
     def name(self) -> str:
-        return PureWindowsPath(self.path).name
+        return ntpath.basename(self.path)
 
     @property
     def ext(self) -> str:
-        return PureWindowsPath(self.path).suffix.lstrip(".").lower()
+        return ntpath.splitext(self.path)[1].lstrip(".").lower()
 
     @property
     def folder(self) -> str:
-        return str(PureWindowsPath(self.path).parent)
+        return ntpath.dirname(self.path)
 
     @property
     def kind(self) -> str:
@@ -42,3 +43,29 @@ class DuplicateGroup:
     @property
     def recoverable(self) -> int:
         return self.size * (len(self.files) - 1)
+
+
+@dataclass(slots=True)
+class FileFilter:
+    """Criteria shared by the All Files table and Smart Search."""
+    text: str = ""                       # tokens: "word" matches the name, ".pdf" matches the extension
+    category: Category | None = None
+    size_min: int | None = None
+    size_max: int | None = None          # exclusive
+    modified_since: float | None = None  # POSIX timestamp
+
+
+@dataclass(slots=True)
+class ScanRecord:
+    id: int
+    root: str
+    started: datetime
+    finished: datetime | None
+    status: str                          # running | completed | cancelled | failed | interrupted
+    files_seen: int
+    added: int
+    updated: int
+    removed: int
+    errors: int
+    library_files: int
+    library_size: int

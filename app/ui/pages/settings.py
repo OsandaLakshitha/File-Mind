@@ -5,7 +5,7 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout, QLineEdit, QListWidget, QPlainTextEdit,
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit,
                                QScrollArea, QSpinBox, QStackedWidget, QVBoxLayout, QWidget, QGridLayout)
 
 from app.ui.components.page import Page
@@ -51,9 +51,10 @@ class SettingsPage(Page):
 
     SECTIONS = ["General", "Scanning", "Organization", "Privacy", "Application"]
 
-    def __init__(self, on_theme) -> None:
+    def __init__(self, on_theme, state) -> None:
         super().__init__("Settings", "Changes are saved automatically.", scroll=False)
         self._on_theme = on_theme
+        self.state = state
         self.s = get_settings()
         row = QHBoxLayout()
         row.setSpacing(24)
@@ -183,7 +184,7 @@ class SettingsPage(Page):
             setting_row("Local-only processing", "File contents and metadata never leave this computer.", lo),
             setting_row("Database location", "", box, stacked=True),
             setting_row("Clear indexed data", "Removes the search index and scan history. Your files are not touched.",
-                        Button("Clear…", "danger", "trash").unavailable("Phase 2")),
+                        self._clear_button()),
         ))
 
     def _application(self, v: QVBoxLayout) -> None:
@@ -192,10 +193,32 @@ class SettingsPage(Page):
         about = label(f"{APP_NAME} is a local-first file manager that organizes, searches and cleans your files "
                       "without sending anything off your computer.", "caption", wrap=True)
         v.addWidget(group(
-            setting_row("Version", f"{APP_NAME} {APP_VERSION} (Phase 1 preview) · Python {sys.version.split()[0]}", QWidget()),
+            setting_row("Version", f"{APP_NAME} {APP_VERSION} (Phase 2 preview) · Python {sys.version.split()[0]}", QWidget()),
             setting_row("About FileMind", "", about, stacked=True),
             setting_row("Logs", "Diagnostic logs are stored locally.", logs),
         ))
+
+    def _clear_button(self) -> Button:
+        b = Button("Clear…", "danger", "trash")
+        b.setEnabled(not self.state.scanning)
+        self.state.scan_started.connect(lambda _r: b.setEnabled(False))
+        self.state.scan_finished.connect(lambda _s: b.setEnabled(True))
+        self.state.scan_failed.connect(lambda _m: b.setEnabled(True))
+
+        def ask() -> None:
+            box = QMessageBox(self)
+            box.setIcon(QMessageBox.Warning)
+            box.setWindowTitle("Clear indexed data")
+            box.setText("Clear the index and scan history?")
+            box.setInformativeText("FileMind will forget what it has scanned. Your files are not touched, "
+                                   "and you can scan again at any time.")
+            box.setStandardButtons(QMessageBox.Cancel | QMessageBox.Yes)
+            box.setDefaultButton(QMessageBox.Cancel)
+            box.button(QMessageBox.Yes).setText("Clear Data")
+            if box.exec() == QMessageBox.Yes:
+                self.state.clear_data()
+        b.clicked.connect(ask)
+        return b
 
     # -- persistence -------------------------------------------------------
     def _save(self, **kw) -> None:

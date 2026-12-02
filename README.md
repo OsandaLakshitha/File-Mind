@@ -1,6 +1,6 @@
 # FileMind
 
-A local-first, native Windows file manager built with Python and PySide6. **Status: Phase 1 of 6 — interface complete, running on sample data.**
+A local-first, native Windows file manager built with Python and PySide6. **Status: Phase 2 of 6 — real scanning and live data. Duplicates and Organizer still show labelled sample data.**
 
 ## Run
 
@@ -16,7 +16,7 @@ python -m pytest tests                              # core logic tests (no GUI n
 ```
 main.py                 entry point: logging, theme, QApplication, MainWindow
 app/core/               pure logic, NO Qt imports (categorizer, storage_analyzer; scanner, duplicates, search, organizer later)
-app/database/           models (dataclasses) now; SQLite + FTS5 in Phase 2
+app/database/           SQLite (WAL, versioned migrations); FTS5 content index arrives in Phase 3
 app/workers/            QThread/QRunnable wrappers around core jobs (Phase 2+), cancellable
 app/ui/theme.py         design tokens, ThemeManager, global QSS
 app/ui/icons.py         line-icon set rendered from SVG, recoloured per theme
@@ -39,11 +39,19 @@ Rules: `core` never imports Qt; the UI never touches the filesystem directly; he
 
 | Phase | Scope | State |
 |---|---|---|
-| 1 | Architecture, design system, window, all 8 pages, settings persistence | **Done (sample data)** |
-| 2 | Scanner, categorizer wiring, SQLite, live dashboard | Not started |
+| 1 | Architecture, design system, window, all 8 pages, settings persistence | **Done** |
+| 2 | Scanner, categorizer wiring, SQLite, live dashboard | **Done** |
 | 3 | Duplicate detection, FTS5 search, file inspector (hash, EXIF, PDF) | Not started |
 | 4 | Organizer execution + undo, bulk operations | Not started |
 | 5 | Real analytics, performance, wider tests | Not started |
 | 6 | PyInstaller, .ico, installer | Not started |
 
 Controls for unfinished features are disabled and say which phase delivers them.
+
+## Phase 2 notes
+
+* **Scanner** (`app/core/scanner.py`): iterative `os.scandir` walk; never follows symlinks, junctions or reparse points; skips Windows system-attribute entries and protected folders (Windows, Program Files, ProgramData, Recycle Bin, System Volume Information); honours Settings → Scanning exclusions; inaccessible folders are counted, not fatal; cancellable.
+* **Incremental**: each batch is compared with the database by size and modified time. Only new/changed rows are written. Files missing from a *completed* scan of a folder are removed from the index; a cancelled scan removes nothing.
+* **Database** (`~/AppData/Roaming/FileMind/filemind.db`): `files` and `scans` tables, per-thread connections, parameterised queries only, whitelisted sort keys. Scan history feeds the storage trend.
+* **UI**: scans run in `ScanThread`; progress is throttled to ~10 Hz; the All Files table pages rows from SQL (500 at a time).
+* **Not yet**: file-system watching (watchdog), duplicate hashing, content indexing — Phase 3.

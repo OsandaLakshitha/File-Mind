@@ -263,18 +263,23 @@ class ListRow(QFrame):
 
 
 class EmptyState(QWidget):
-    def __init__(self, icon_name: str, title: str, message: str) -> None:
+    def __init__(self, icon_name: str, title: str, message: str, action_text: str | None = None,
+                 on_action=None) -> None:
         super().__init__()
         lay = QVBoxLayout(self)
         lay.setAlignment(Qt.AlignCenter)
         lay.setSpacing(6)
-        ic = TintedIcon(icon_name, "#8A8F99", 48)
-        lay.addWidget(ic, 0, Qt.AlignHCenter)
+        lay.addWidget(TintedIcon(icon_name, "#8A8F99", 48), 0, Qt.AlignHCenter)
         lay.addSpacing(8)
         t = label(title, "section")
         t.setAlignment(Qt.AlignCenter)
         m = label(message, "caption", wrap=True)
         m.setAlignment(Qt.AlignCenter)
-        m.setMaximumWidth(340)
+        m.setMaximumWidth(360)
         lay.addWidget(t)
         lay.addWidget(m, 0, Qt.AlignHCenter)
+        if action_text and on_action:
+            b = Button(action_text, "primary")
+            b.clicked.connect(on_action)
+            lay.addSpacing(10)
+            lay.addWidget(b, 0, Qt.AlignHCenter)

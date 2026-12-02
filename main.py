@@ -28,7 +28,9 @@ def main() -> int:
     theme().set_mode(settings.theme)
 
     from app.ui.main_window import MainWindow  # imported after QApplication exists
-    win = MainWindow()
+    from app.ui.state import AppState
+    state = AppState()
+    win = MainWindow(state)
     win.show()
     return app.exec()
 
