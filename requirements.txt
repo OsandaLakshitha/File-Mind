@@ -1,0 +1,8 @@
+# Runtime
+PySide6>=6.6
+# Used from the phase noted
+watchdog>=4.0        # Phase 2 – filesystem monitoring
+Pillow>=10.0         # Phase 3 – image dimensions / EXIF
+pypdf>=4.0           # Phase 3 – PDF page count + text extraction
+python-docx>=1.1     # Phase 3 – DOCX text extraction
+send2trash>=1.8      # Phase 3 – Recycle Bin support
