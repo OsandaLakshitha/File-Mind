@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from app.core.categorizer import Category
-from app.database.models import FileFilter, FileRecord, ScanRecord
+from app.database.models import DuplicateGroup, FileFilter, FileRecord, ScanRecord
 
 log = logging.getLogger(__name__)
 
@@ -51,6 +51,23 @@ MIGRATIONS: list[str] = [
         library_size INTEGER NOT NULL DEFAULT 0
     );
     """,
+    """
+    CREATE TABLE file_hashes (
+        file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+        size INTEGER NOT NULL,
+        modified REAL NOT NULL,
+        sha256 TEXT NOT NULL
+    );
+    CREATE INDEX idx_hashes_sha ON file_hashes(sha256);
+    CREATE TABLE content_index (
+        file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+        size INTEGER NOT NULL,
+        modified REAL NOT NULL,
+        status TEXT NOT NULL,
+        chars INTEGER NOT NULL DEFAULT 0,
+        note TEXT
+    );
+    """,
 ]
 
 # Whitelist: sort keys come from the UI, never interpolate them unchecked.
@@ -66,11 +83,11 @@ def _esc(s: str) -> str:
     return s.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_")
 
 
-def _where(f: FileFilter | None) -> tuple[str, list]:
+def _clauses(f: FileFilter | None, with_text: bool = True) -> tuple[list[str], list]:
     if f is None:
-        return "", []
+        return [], []
     clauses, params = [], []
-    for tok in f.text.split():
+    for tok in (f.text.split() if with_text else []):
         if tok.startswith(".") and len(tok) > 1:
             clauses.append("ext = ?")
             params.append(tok[1:].lower())
@@ -89,6 +106,11 @@ def _where(f: FileFilter | None) -> tuple[str, list]:
     if f.modified_since is not None:
         clauses.append("modified >= ?")
         params.append(f.modified_since)
+    return clauses, params
+
+
+def _where(f: FileFilter | None) -> tuple[str, list]:
+    clauses, params = _clauses(f)
     return ("WHERE " + " AND ".join(clauses)) if clauses else "", params
 
 
@@ -113,6 +135,7 @@ class Database:
             c.row_factory = sqlite3.Row
             c.execute("PRAGMA journal_mode=WAL")
             c.execute("PRAGMA synchronous=NORMAL")
+            c.execute("PRAGMA foreign_keys=ON")
             self._local.c = c
         return c
 
@@ -130,6 +153,13 @@ class Database:
             c.executescript(script)
             c.execute(f"PRAGMA user_version={i}")
             c.commit()
+        self.fts_available = True
+        try:   # FTS5 ships with python.org builds; degrade gracefully if a build lacks it
+            c.execute("CREATE VIRTUAL TABLE IF NOT EXISTS content_fts USING fts5(body, tokenize='unicode61 remove_diacritics 2')")
+            c.commit()
+        except sqlite3.OperationalError as exc:
+            log.warning("FTS5 unavailable, content search disabled: %s", exc)
+            self.fts_available = False
 
     # -- writes ------------------------------------------------------------
     def upsert_batch(self, rows: Sequence[FileRow], scan_id: int) -> tuple[int, int]:
@@ -185,6 +215,8 @@ class Database:
         with c:
             c.execute("DELETE FROM files")
             c.execute("DELETE FROM scans")
+            if self.fts_available:
+                c.execute("DELETE FROM content_fts")
         c.execute("VACUUM")
 
     # -- reads -------------------------------------------------------------
@@ -239,3 +271,133 @@ class Database:
         rows = self.conn().execute("SELECT finished, library_size FROM scans WHERE status='completed' "
                                    "ORDER BY id DESC LIMIT ?", (limit,)).fetchall()
         return [(datetime.fromtimestamp(r[0]), r[1]) for r in reversed(rows)]
+
+
+    # -- duplicates ----------------------------------------------------------
+    def duplicate_size_candidates(self) -> list[int]:
+        return [r[0] for r in self.conn().execute(
+            "SELECT size FROM files WHERE size > 0 GROUP BY size HAVING COUNT(*) > 1 ORDER BY size DESC")]
+
+    def duplicate_candidate_total(self) -> int:
+        return self.conn().execute("SELECT COALESCE(SUM(c),0) FROM (SELECT COUNT(*) c FROM files WHERE size > 0 "
+                                   "GROUP BY size HAVING c > 1)").fetchone()[0]
+
+    def files_with_size(self, size: int) -> list[FileRecord]:
+        return [_record(r) for r in self.conn().execute("SELECT * FROM files WHERE size=? ORDER BY id", (size,))]
+
+    def valid_hashes(self, ids: Sequence[int]) -> dict[int, str]:
+        """Cached SHA-256 values that still match the file's recorded size and modified time."""
+        out: dict[int, str] = {}
+        for i in range(0, len(ids), 500):
+            chunk = ids[i:i + 500]
+            marks = ",".join("?" * len(chunk))
+            for r in self.conn().execute(
+                    f"SELECT h.file_id, h.sha256 FROM file_hashes h JOIN files f ON f.id=h.file_id "
+                    f"WHERE h.size=f.size AND h.modified=f.modified AND h.file_id IN ({marks})", chunk):
+                out[r[0]] = r[1]
+        return out
+
+    def set_hash(self, file_id: int, sha256: str) -> None:
+        """Store a hash tagged with the file's *recorded* size/mtime (copied in SQL to avoid float drift)."""
+        c = self.conn()
+        with c:
+            c.execute("INSERT OR REPLACE INTO file_hashes(file_id,size,modified,sha256) "
+                      "SELECT id,size,modified,? FROM files WHERE id=?", (sha256, file_id))
+
+    _VALID = "h.size=f.size AND h.modified=f.modified"
+
+    def duplicate_groups(self, limit: int = 300) -> list[DuplicateGroup]:
+        c = self.conn()
+        heads = c.execute(
+            f"SELECT h.sha256, f.size, COUNT(*) n FROM file_hashes h JOIN files f ON f.id=h.file_id "
+            f"WHERE {self._VALID} AND f.size > 0 GROUP BY h.sha256 HAVING n > 1 "
+            f"ORDER BY f.size * (n - 1) DESC LIMIT ?", (limit,)).fetchall()
+        groups = []
+        for sha, size, _n in heads:
+            rows = c.execute(f"SELECT f.* FROM files f JOIN file_hashes h ON h.file_id=f.id "
+                             f"WHERE h.sha256=? AND {self._VALID} ORDER BY f.modified, f.id", (sha,)).fetchall()
+            groups.append(DuplicateGroup(size, [_record(r) for r in rows], sha))
+        return groups
+
+    def duplicate_summary(self) -> dict:
+        r = self.conn().execute(
+            f"SELECT COUNT(*), COALESCE(SUM(n-1),0), COALESCE(SUM(sz*(n-1)),0) FROM ("
+            f"SELECT COUNT(*) n, MAX(f.size) sz FROM file_hashes h JOIN files f ON f.id=h.file_id "
+            f"WHERE {self._VALID} AND f.size > 0 GROUP BY h.sha256 HAVING n > 1)").fetchone()
+        hashed = self.conn().execute("SELECT COUNT(*) FROM file_hashes").fetchone()[0]
+        return {"groups": r[0], "redundant": r[1], "recoverable": r[2], "hashed": hashed}
+
+    def delete_files(self, ids: Sequence[int]) -> int:
+        """Remove records (hash/content rows cascade). Used after files were moved to the Recycle Bin."""
+        c, n = self.conn(), 0
+        with c:
+            for i in range(0, len(ids), 500):
+                chunk = list(ids[i:i + 500])
+                marks = ",".join("?" * len(chunk))
+                if self.fts_available:
+                    c.execute(f"DELETE FROM content_fts WHERE rowid IN ({marks})", chunk)
+                n += c.execute(f"DELETE FROM files WHERE id IN ({marks})", chunk).rowcount
+        return n
+
+    # -- content index ---------------------------------------------------------
+    def _eligible(self, exts: Sequence[str], max_size: int) -> tuple[str, list]:
+        marks = ",".join("?" * len(exts))
+        return f"f.ext IN ({marks}) AND f.size > 0 AND f.size <= ?", [*exts, max_size]
+
+    def content_candidates(self, exts: Sequence[str], max_size: int, limit: int = 200) -> list[FileRecord]:
+        cond, params = self._eligible(exts, max_size)
+        return [_record(r) for r in self.conn().execute(
+            f"SELECT f.* FROM files f LEFT JOIN content_index c ON c.file_id=f.id WHERE {cond} AND "
+            f"(c.file_id IS NULL OR c.size != f.size OR c.modified != f.modified) ORDER BY f.id LIMIT ?",
+            [*params, limit])]
+
+    def content_candidate_count(self, exts: Sequence[str], max_size: int) -> int:
+        cond, params = self._eligible(exts, max_size)
+        return self.conn().execute(
+            f"SELECT COUNT(*) FROM files f LEFT JOIN content_index c ON c.file_id=f.id WHERE {cond} AND "
+            f"(c.file_id IS NULL OR c.size != f.size OR c.modified != f.modified)", params).fetchone()[0]
+
+    def content_stats(self, exts: Sequence[str], max_size: int) -> tuple[int, int]:
+        """(eligible documents, documents whose text is searchable)."""
+        cond, params = self._eligible(exts, max_size)
+        eligible = self.conn().execute(f"SELECT COUNT(*) FROM files f WHERE {cond}", params).fetchone()[0]
+        indexed = self.conn().execute(
+            f"SELECT COUNT(*) FROM files f JOIN content_index c ON c.file_id=f.id WHERE {cond} AND "
+            f"c.status='indexed' AND c.size=f.size AND c.modified=f.modified", params).fetchone()[0]
+        return eligible, indexed
+
+    def set_content(self, file_id: int, text: str | None, status: str = "indexed", note: str = "") -> None:
+        c = self.conn()
+        with c:
+            if self.fts_available:
+                c.execute("DELETE FROM content_fts WHERE rowid=?", (file_id,))
+                if text:
+                    c.execute("INSERT INTO content_fts(rowid, body) VALUES (?,?)", (file_id, text))
+            c.execute("INSERT OR REPLACE INTO content_index(file_id,size,modified,status,chars,note) "
+                      "SELECT id,size,modified,?,?,? FROM files WHERE id=?",
+                      (status, len(text or ""), note, file_id))
+
+    def purge_orphans(self) -> None:
+        if self.fts_available:
+            c = self.conn()
+            with c:
+                c.execute("DELETE FROM content_fts WHERE rowid NOT IN (SELECT id FROM files)")
+
+    def search_content(self, query: str, flt: FileFilter | None = None, limit: int = 60
+                       ) -> tuple[list[tuple[FileRecord, str]], int]:
+        """Full-text search. User input is reduced to quoted word tokens, so FTS operators can't be injected."""
+        import re
+        words = re.findall(r"\w+", query, re.UNICODE)
+        if not words or not self.fts_available:
+            return [], 0
+        match = " ".join(f'"{w}"' for w in words[:-1]) + (" " if len(words) > 1 else "") + f'"{words[-1]}"*'
+        clauses, params = _clauses(flt, with_text=False)
+        extra = (" AND " + " AND ".join(clauses)) if clauses else ""
+        c = self.conn()
+        total = c.execute(f"SELECT COUNT(*) FROM content_fts JOIN files ON files.id=content_fts.rowid "
+                          f"WHERE content_fts MATCH ?{extra}", [match, *params]).fetchone()[0]
+        rows = c.execute(
+            f"SELECT files.*, snippet(content_fts, 0, char(2), char(3), '…', 16) AS snip FROM content_fts "
+            f"JOIN files ON files.id=content_fts.rowid WHERE content_fts MATCH ?{extra} "
+            f"ORDER BY bm25(content_fts) LIMIT ?", [match, *params, limit]).fetchall()
+        return [(_record(r), r["snip"] or "") for r in rows], total

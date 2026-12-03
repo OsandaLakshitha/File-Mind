@@ -39,6 +39,7 @@ class FileRecord:
 class DuplicateGroup:
     size: int
     files: list[FileRecord]
+    sha256: str = ""
 
     @property
     def recoverable(self) -> int:

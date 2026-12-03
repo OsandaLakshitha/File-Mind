@@ -1,19 +1,27 @@
 from __future__ import annotations
 
-from PySide6.QtCore import QAbstractTableModel, QModelIndex, QSize, QTimer, Qt, QItemSelectionModel
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLineEdit, QTableView,
+import os
+import threading
+
+from PySide6.QtCore import QAbstractTableModel, QItemSelectionModel, QModelIndex, QSize, QThreadPool, QTimer, Qt
+from PySide6.QtGui import QGuiApplication
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLineEdit, QScrollArea, QTableView,
                                QVBoxLayout, QWidget)
 
 from app.core.categorizer import Category
+from app.core.duplicate_detector import hash_file_cached
+from app.core.file_operations import reveal_in_file_manager
+from app.core.inspector import IMAGE_EXTS, read_metadata
 from app.database.database import Database
 from app.database.models import FileFilter, FileRecord
 from app.ui import icons
 from app.ui.components.empty import no_data_card
 from app.ui.components.page import Page
 from app.ui.components.scan_strip import make_scan_button
-from app.ui.components.widgets import Card, EmptyState, TintedIcon, divider, label
+from app.ui.components.widgets import Button, Card, EmptyState, TintedIcon, clear_layout, divider, label
 from app.ui.state import AppState
-from app.ui.theme import CATEGORY_COLORS
+from app.ui.theme import CATEGORY_COLORS, theme
+from app.workers.job import Job, JobSignals
 from app.utils.helpers import format_date, format_size
 
 COLUMNS = ["Name", "Kind", "Size", "Modified", "Location"]
@@ -90,36 +98,61 @@ class FilesQueryModel(QAbstractTableModel):
 
 
 class Inspector(Card):
-    """Right-hand details panel. Phase 3 adds hashing and metadata extraction."""
+    """File details: core facts instantly; metadata and SHA-256 load off the UI thread."""
 
-    def __init__(self) -> None:
+    def __init__(self, state: AppState) -> None:
         super().__init__(18)
+        self.state = state
         self.setFixedWidth(300)
         self.lay.setSpacing(10)
+        self.lay.setContentsMargins(4, 12, 4, 12)
         self._host = QVBoxLayout()
         self._host.setSpacing(10)
-        self.lay.addLayout(self._host)
-        self.lay.addStretch(1)
+        self._host.setContentsMargins(14, 0, 10, 0)
+        inner = QWidget()
+        inner.setLayout(self._host)
+        area = QScrollArea()
+        area.setWidgetResizable(True)
+        area.setFrameShape(QScrollArea.NoFrame)
+        area.setHorizontalScrollBarPolicy(Qt.ScrollBarAlwaysOff)
+        area.setWidget(inner)
+        self.lay.addWidget(area)
+        self._token = 0
+        self._cancel: threading.Event | None = None
+        self._sig = JobSignals(self)
+        self._sig.result.connect(self._on_result)
+        self._sig.progress.connect(self._on_progress)
+        self._sig.error.connect(self._on_error)
+        self._rec: FileRecord | None = None
+        self._meta_box = self._hash_box = None
         self.clear()
 
-    def _reset(self) -> None:
+    # -- lifecycle -------------------------------------------------------------
+    def _begin(self) -> None:
+        self._token += 1                       # invalidates results from any previous selection
+        if self._cancel:
+            self._cancel.set()
+        self._cancel = None
+        self._meta_box = self._hash_box = None
         while self._host.count():
             it = self._host.takeAt(0)
             if it.widget():
                 it.widget().deleteLater()
 
     def clear(self) -> None:
-        self._reset()
+        self._begin()
+        self._rec = None
         self._host.addWidget(EmptyState("files", "No selection", "Select a file to see its details."))
 
     def show_multi(self, recs: list[FileRecord]) -> None:
-        self._reset()
+        self._begin()
         self._host.addWidget(label(f"{len(recs)} items selected", "section"))
         self._host.addWidget(label(f"{format_size(sum(r.size for r in recs))} in total", "caption"))
         self._host.addWidget(label("Bulk rename, move, copy and delete arrive in Phase 4.", "faint", wrap=True))
 
     def show_record(self, r: FileRecord) -> None:
-        self._reset()
+        self._begin()
+        self._rec = r
         col = CATEGORY_COLORS[r.category.value]
         head = QHBoxLayout()
         head.setSpacing(12)
@@ -135,14 +168,110 @@ class Inspector(Card):
         w.setLayout(head)
         self._host.addWidget(w)
         self._host.addWidget(divider())
+        exists = os.path.exists(r.path)
+        if not exists:
+            warn = label("This file is no longer on disk. Rescan to update the index.", "caption", wrap=True)
+            warn.setStyleSheet(f"color:{theme().c['warning']};")
+            self._host.addWidget(warn)
         for k, v in (("Size", f"{format_size(r.size)}  ({r.size:,} bytes)"), ("Kind", r.kind),
                      ("Created", format_date(r.created)), ("Modified", format_date(r.modified)),
-                     ("Extension", f".{r.ext}" if r.ext else "—"), ("Location", r.folder),
-                     ("SHA-256", "Calculated on demand — Phase 3")):
+                     ("Extension", f".{r.ext}" if r.ext else "—"), ("Location", r.folder)):
             self._host.addWidget(label(k.upper(), "overline"))
-            val = label(v, "faint" if k == "SHA-256" else None, wrap=True)
+            val = label(v, wrap=True)
             val.setTextInteractionFlags(Qt.TextSelectableByMouse)
             self._host.addWidget(val)
+
+        self._meta_box = QVBoxLayout()
+        self._meta_box.setSpacing(10)
+        self._meta_box.setContentsMargins(0, 0, 0, 0)
+        mw = QWidget()
+        mw.setLayout(self._meta_box)
+        self._host.addWidget(mw)
+
+        self._host.addWidget(label("SHA-256", "overline"))
+        self._hash_box = QVBoxLayout()
+        self._hash_box.setSpacing(6)
+        self._hash_box.setContentsMargins(0, 0, 0, 0)
+        hw = QWidget()
+        hw.setLayout(self._hash_box)
+        self._host.addWidget(hw)
+        cached = self.state.db.valid_hashes([r.id]).get(r.id)
+        if cached:
+            self._show_hash(cached)
+        elif exists:
+            self._hash_button()
+        else:
+            self._hash_box.addWidget(label("—", "faint"))
+
+        if exists:
+            show = Button("Show in folder", "ghost", "folder-open")
+            show.clicked.connect(lambda: reveal_in_file_manager(r.path))
+            self._host.addWidget(show, 0, Qt.AlignLeft)
+            if r.ext in IMAGE_EXTS or r.ext == "pdf":
+                self._start(lambda cancel, prog: read_metadata(r.path, r.ext), "meta")
+
+    # -- jobs --------------------------------------------------------------------
+    def _start(self, fn, kind: str) -> None:
+        self._kind = kind
+        cancel = threading.Event()
+        if kind == "hash":
+            self._cancel = cancel
+        QThreadPool.globalInstance().start(Job(self._token * 10 + (1 if kind == "hash" else 0), fn, self._sig, cancel,
+                                               self.state.db if kind == "hash" else None))
+
+    def _hash_button(self) -> None:
+        clear_layout(self._hash_box)
+        b = Button("Calculate SHA-256")
+        b.clicked.connect(self._calc)
+        self._hash_box.addWidget(b, 0, Qt.AlignLeft)
+
+    def _calc(self) -> None:
+        r = self._rec
+        if not r or self._hash_box is None:
+            return
+        clear_layout(self._hash_box)
+        self._progress = label("Hashing…", "caption")
+        self._hash_box.addWidget(self._progress)
+        db = self.state.db
+        self._start(lambda cancel, prog: hash_file_cached(db, r, cancel, prog), "hash")
+
+    def _show_hash(self, digest: str) -> None:
+        clear_layout(self._hash_box)
+        v = label(digest[:32] + "\n" + digest[32:], "mono")       # 64 hex chars have no break points
+        v.setTextInteractionFlags(Qt.TextSelectableByMouse)
+        self._hash_box.addWidget(v)
+        copy = Button("Copy", "ghost")
+        copy.clicked.connect(lambda: QGuiApplication.clipboard().setText(digest))
+        self._hash_box.addWidget(copy, 0, Qt.AlignLeft)
+
+    def _current(self, token: int) -> bool:
+        return token // 10 == self._token
+
+    def _on_result(self, token: int, value) -> None:
+        if not self._current(token):
+            return
+        if token % 10 == 1:                                    # hash
+            if value and self._hash_box is not None:
+                self._show_hash(value)
+            return
+        if self._meta_box is not None:
+            for k, v in value:
+                self._meta_box.addWidget(label(k.upper(), "overline"))
+                lb = label(v, wrap=True)
+                lb.setTextInteractionFlags(Qt.TextSelectableByMouse)
+                self._meta_box.addWidget(lb)
+
+    def _on_progress(self, token: int, done: int, total: int) -> None:
+        if self._current(token) and token % 10 == 1 and total and getattr(self, "_progress", None):
+            try:
+                self._progress.setText(f"Hashing… {done * 100 // total}%")
+            except RuntimeError:
+                pass
+
+    def _on_error(self, token: int, message: str) -> None:
+        if self._current(token) and token % 10 == 1 and self._hash_box is not None:
+            clear_layout(self._hash_box)
+            self._hash_box.addWidget(label(f"Could not read file: {message}", "caption", wrap=True))
 
 
 class AllFilesPage(Page):
@@ -202,7 +331,7 @@ class AllFilesPage(Page):
         card = Card(8)
         card.lay.addWidget(self.table)
         row.addWidget(card, 1)
-        self.inspector = Inspector()
+        self.inspector = Inspector(state)
         row.addWidget(self.inspector)
         outer.addLayout(row, 1)
 

@@ -127,12 +127,16 @@ class SettingsPage(Page):
         mx.setButtonSymbols(QSpinBox.NoButtons)
         mx.setFixedWidth(90)
         mx.valueChanged.connect(lambda n: self._save(max_index_size_mb=n))
-        bg = Switch(self.s.background_scanning)
-        bg.toggled.connect(lambda on: self._save(background_scanning=on))
+        bg = Switch(False)
+        bg.setEnabled(False)
+        bg.setToolTip("Not implemented yet — live file watching arrives in Phase 5")
+        ic = Switch(self.s.index_contents)
+        ic.toggled.connect(lambda on: self._save(index_contents=on))
         v.addWidget(group(
             setting_row("Exclusion rules", "One folder or file name per line. System folders are always skipped.", ex, stacked=True),
             setting_row("Maximum file size for content indexing", "Larger documents are listed but their text is not indexed.", mx),
-            setting_row("Background scanning", "Keep the index current while FileMind is open.", bg),
+            setting_row("Index document contents after scanning", "Makes PDF, DOCX and TXT text searchable in Smart Search.", ic),
+            setting_row("Keep the index current in the background", "Live file watching is not built yet (Phase 5).", bg),
         ))
 
     def _organization(self, v: QVBoxLayout) -> None:
@@ -193,17 +197,15 @@ class SettingsPage(Page):
         about = label(f"{APP_NAME} is a local-first file manager that organizes, searches and cleans your files "
                       "without sending anything off your computer.", "caption", wrap=True)
         v.addWidget(group(
-            setting_row("Version", f"{APP_NAME} {APP_VERSION} (Phase 2 preview) · Python {sys.version.split()[0]}", QWidget()),
+            setting_row("Version", f"{APP_NAME} {APP_VERSION} (Phase 3 preview) · Python {sys.version.split()[0]}", QWidget()),
             setting_row("About FileMind", "", about, stacked=True),
             setting_row("Logs", "Diagnostic logs are stored locally.", logs),
         ))
 
     def _clear_button(self) -> Button:
         b = Button("Clear…", "danger", "trash")
-        b.setEnabled(not self.state.scanning)
-        self.state.scan_started.connect(lambda _r: b.setEnabled(False))
-        self.state.scan_finished.connect(lambda _s: b.setEnabled(True))
-        self.state.scan_failed.connect(lambda _m: b.setEnabled(True))
+        b.setEnabled(not self.state.busy)
+        self.state.busy_changed.connect(lambda busy: b.setEnabled(not busy))
 
         def ask() -> None:
             box = QMessageBox(self)

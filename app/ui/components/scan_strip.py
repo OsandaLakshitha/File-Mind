@@ -16,6 +16,7 @@ class IndeterminateBar(QWidget):
         super().__init__()
         self.setFixedHeight(3)
         self._t = 0.0
+        self._frac: float | None = None
         self._anim = QVariantAnimation(self, duration=1500, startValue=0.0, endValue=1.0, loopCount=-1,
                                        easingCurve=QEasingCurve.InOutSine)
         self._anim.valueChanged.connect(self._tick)
@@ -25,10 +26,22 @@ class IndeterminateBar(QWidget):
         self.update()
 
     def start(self) -> None:
+        self._frac = None
         self._anim.start()
 
     def stop(self) -> None:
         self._anim.stop()
+        self.update()
+
+    def set_fraction(self, frac: float | None) -> None:
+        """Determinate progress (0..1) or None for the sliding indeterminate bar."""
+        if frac is None:
+            if self._anim.state() != QVariantAnimation.Running:
+                self._anim.start()
+            self._frac = None
+        else:
+            self._anim.stop()
+            self._frac = max(0.0, min(1.0, frac))
         self.update()
 
     def paintEvent(self, _e) -> None:  # noqa: N802
@@ -37,7 +50,10 @@ class IndeterminateBar(QWidget):
         p.setPen(Qt.NoPen)
         p.setBrush(qcolor(c["border"]))
         p.drawRect(self.rect())
-        if self._anim.state() == QVariantAnimation.Running:
+        if self._frac is not None:
+            p.setBrush(qcolor(c["accent"]))
+            p.drawRoundedRect(0, 0, self.width() * self._frac, 3, 1.5, 1.5)
+        elif self._anim.state() == QVariantAnimation.Running:
             w = self.width() * 0.28
             x = -w + (self.width() + w) * self._t
             p.setBrush(qcolor(c["accent"]))
@@ -59,7 +75,7 @@ class ScanStrip(QFrame):
         self.icon = IconLabel("refresh", "accent", 16)
         self.text = ElidedLabel("")
         self.cancel = Button("Cancel", "ghost")
-        self.cancel.clicked.connect(state.cancel_scan)
+        self.cancel.clicked.connect(state.cancel_current)
         row.addWidget(self.icon)
         row.addWidget(self.text, 1)
         row.addWidget(self.cancel)
@@ -72,6 +88,10 @@ class ScanStrip(QFrame):
         state.scan_progress.connect(self._progress)
         state.scan_finished.connect(self._finished)
         state.scan_failed.connect(self._failed)
+        state.task_started.connect(self._task_started)
+        state.task_progress.connect(self._task_progress)
+        state.task_finished.connect(self._task_finished)
+        state.task_failed.connect(lambda k, m: self._failed(m))
 
     def _show(self, icon: str, role: str, text: str, scanning: bool) -> None:
         self._hide_timer.stop()
@@ -83,6 +103,21 @@ class ScanStrip(QFrame):
         self.bar.setVisible(scanning)
         self.bar.start() if scanning else self.bar.stop()
         self.show()
+
+    TASK_ICON = {"duplicates": "copy", "index": "search", "trash": "trash"}
+
+    def _task_started(self, kind: str, title: str) -> None:
+        self._show(self.TASK_ICON.get(kind, "refresh"), "accent", f"{title} …", True)
+
+    def _task_progress(self, kind: str, done: int, total: int, text: str) -> None:
+        self.text.setText(text)
+        self.bar.set_fraction(done / total if total else None)
+
+    def _task_finished(self, kind: str, result) -> None:
+        good = getattr(result, "ok", True)
+        self._show("check" if good else "info", "success" if good else "danger",
+                   getattr(result, "summary", "Done"), False)
+        self._hide_timer.start(12_000)
 
     def _started(self, root: str) -> None:
         self._show("refresh", "accent", f"Scanning {root} …", True)
@@ -111,8 +146,6 @@ class ScanStrip(QFrame):
 def make_scan_button(state: AppState, text: str = "Scan Folder") -> Button:
     b = Button(text, "primary", "refresh")
     b.clicked.connect(lambda: state.choose_and_scan(b))
-    b.setEnabled(not state.scanning)
-    state.scan_started.connect(lambda _r: b.setEnabled(False))
-    state.scan_finished.connect(lambda _s: b.setEnabled(True))
-    state.scan_failed.connect(lambda _m: b.setEnabled(True))
+    b.setEnabled(not state.busy)
+    state.busy_changed.connect(lambda busy: b.setEnabled(not busy))
     return b

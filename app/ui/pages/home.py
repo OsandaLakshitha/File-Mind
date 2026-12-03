@@ -34,6 +34,12 @@ class HomePage(Page):
         self.body.addStretch(1)
         self.refresh()
 
+    def _dup_tile(self) -> tuple[str, str, str]:
+        d = self.db.duplicate_summary()
+        if d["hashed"] == 0:
+            return "Duplicates", "—", "Run Find Duplicates to check"
+        return "Duplicates", f"{d['redundant']:,}", f"{format_size(d['recoverable'])} recoverable"
+
     def refresh(self) -> None:
         clear_layout(self.content)
         st = self.db.stats()
@@ -48,7 +54,7 @@ class HomePage(Page):
         for title, val, cap in (
             ("Indexed files", f"{st['count']:,}", f"across {st['folders']:,} folder{'s' if st['folders'] != 1 else ''}"),
             ("Storage used", format_size(st["size"]), "by indexed files"),
-            ("Duplicates", "—", "Detection arrives in Phase 3"),
+            self._dup_tile(),
             ("Last scan", relative_time(last.finished or last.started) if last else "—",
              (ntpath.basename(last.root.rstrip("\\/")) or last.root) if last else ""),
         ):

@@ -235,7 +235,7 @@ class ListRow(QFrame):
     clicked = Signal()
 
     def __init__(self, icon_name: str, color: str, title: str, subtitle: str = "", trailing: str = "",
-                 clickable: bool = True) -> None:
+                 clickable: bool = True, snippet_html: str = "") -> None:
         super().__init__()
         self.setObjectName("listRow")
         self.setProperty("clickable", clickable)
@@ -250,6 +250,10 @@ class ListRow(QFrame):
         col.addWidget(ElidedLabel(title, "rowTitle"))
         if subtitle:
             col.addWidget(ElidedLabel(subtitle, "caption"))
+        if snippet_html:
+            sn = label(snippet_html, "caption", wrap=True)
+            sn.setTextFormat(Qt.RichText)
+            col.addWidget(sn)
         lay.addLayout(col, 1)
         if trailing:
             t = label(trailing, "caption")

@@ -55,7 +55,8 @@ class Settings:
     default_scan_dir: str = str(Path.home() / "Downloads")
     exclusions: str = "node_modules\n.git\n$RECYCLE.BIN\nSystem Volume Information"
     max_index_size_mb: int = 25
-    background_scanning: bool = True
+    background_scanning: bool = False     # reserved: live file watching arrives in Phase 5
+    index_contents: bool = True           # index PDF/DOCX/TXT text after each scan
     conflict_behavior: str = "keep_both"  # keep_both | skip | ask
     confirm_moves: bool = True
     destinations: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_DESTINATIONS))

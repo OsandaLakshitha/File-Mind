@@ -107,7 +107,7 @@ class MainWindow(QMainWindow):
 
         self.pages: dict[str, Page] = {
             "home": HomePage(state), "files": AllFilesPage(state), "categories": CategoriesPage(state),
-            "search": SearchPage(state), "duplicates": DuplicatesPage(), "organizer": OrganizerPage(),
+            "search": SearchPage(state), "duplicates": DuplicatesPage(state), "organizer": OrganizerPage(),
             "analytics": AnalyticsPage(state), "settings": SettingsPage(self.set_theme_mode, state),
         }
         self._keys = list(self.pages)

@@ -1,6 +1,6 @@
 # FileMind
 
-A local-first, native Windows file manager built with Python and PySide6. **Status: Phase 2 of 6 — real scanning and live data. Duplicates and Organizer still show labelled sample data.**
+A local-first, native Windows file manager built with Python and PySide6. **Status: Phase 3 of 6 — scanning, duplicate detection, content search and file inspector are real. Only the Organizer still shows labelled sample data.**
 
 ## Run
 
@@ -41,7 +41,7 @@ Rules: `core` never imports Qt; the UI never touches the filesystem directly; he
 |---|---|---|
 | 1 | Architecture, design system, window, all 8 pages, settings persistence | **Done** |
 | 2 | Scanner, categorizer wiring, SQLite, live dashboard | **Done** |
-| 3 | Duplicate detection, FTS5 search, file inspector (hash, EXIF, PDF) | Not started |
+| 3 | Duplicate detection, FTS5 search, file inspector (hash, EXIF, PDF) | **Done** |
 | 4 | Organizer execution + undo, bulk operations | Not started |
 | 5 | Real analytics, performance, wider tests | Not started |
 | 6 | PyInstaller, .ico, installer | Not started |
@@ -54,4 +54,12 @@ Controls for unfinished features are disabled and say which phase delivers them.
 * **Incremental**: each batch is compared with the database by size and modified time. Only new/changed rows are written. Files missing from a *completed* scan of a folder are removed from the index; a cancelled scan removes nothing.
 * **Database** (`~/AppData/Roaming/FileMind/filemind.db`): `files` and `scans` tables, per-thread connections, parameterised queries only, whitelisted sort keys. Scan history feeds the storage trend.
 * **UI**: scans run in `ScanThread`; progress is throttled to ~10 Hz; the All Files table pages rows from SQL (500 at a time).
-* **Not yet**: file-system watching (watchdog), duplicate hashing, content indexing — Phase 3.
+* **Not yet**: file-system watching (watchdog) — Phase 5.
+
+## Phase 3 notes
+
+* **Duplicates** (`core/duplicate_detector.py`): group by size → fingerprint (first+last 64 KB) → SHA-256 only for survivors. Hashes are cached with the file's size and modified time, so a re-run skips unchanged files and any edited file loses its hash. Empty files are never reported.
+* **Safety**: the UI cannot tick every copy of a group; `build_removal_plan` re-checks the disk (every file in the plan and every copy that stays must still exist unmodified) before the review dialog; removal is Recycle Bin only (`send2trash`) with no permanent-delete fallback; the database is updated only for files that were actually moved.
+* **Content search** (`core/extractors.py`, `core/content_indexer.py`): PDF (pypdf), DOCX (zip + regex, no XML parser) and TXT/MD/CSV only; size-limited by Settings; encrypted, binary or scanned files are recorded as skipped. User queries are reduced to quoted tokens before reaching FTS5.
+* **Inspector**: SHA-256 and metadata (image size, EXIF camera/exposure, GPS *presence* only, PDF pages/title/author) load in worker threads and are cancelled when the selection changes.
+* **Database** migration 2 adds `file_hashes`, `content_index` and the `content_fts` FTS5 table; Phase 2 databases upgrade in place.
