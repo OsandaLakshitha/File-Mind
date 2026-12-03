@@ -6,7 +6,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QHBoxLayout, QHeaderView, QMen
                                QTreeWidgetItem, QVBoxLayout, QWidget)
 
 from app.core.duplicate_detector import build_removal_plan
-from app.core.file_operations import reveal_in_file_manager
+from app.core.file_operations import recycle_bin_available, reveal_in_file_manager
 from app.database.models import DuplicateGroup
 from app.ui.components.empty import no_data_card
 from app.ui.components.page import Page
@@ -231,6 +231,13 @@ class DuplicatesPage(Page):
         m.exec(self.tree.viewport().mapToGlobal(pos))
 
     def _review(self) -> None:
+        if not recycle_bin_available():
+            QMessageBox.warning(self, "Recycle Bin support is missing",
+                                "FileMind only removes files by moving them to the Recycle Bin, and that needs the "
+                                "“send2trash” package, which isn’t installed in this Python environment.\n\n"
+                                "Nothing has been changed. Install it, then restart FileMind:\n\n"
+                                "    python -m pip install send2trash")
+            return
         plan = build_removal_plan(self._selections())      # re-checks every file on disk
         if plan.count == 0:
             QMessageBox.information(self, "Nothing to remove",

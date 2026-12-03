@@ -6,6 +6,7 @@ from datetime import datetime, timedelta
 from PySide6.QtCore import QTimer
 from PySide6.QtWidgets import QComboBox, QHBoxLayout, QLineEdit, QScrollArea, QVBoxLayout, QWidget
 
+from app.core import dependencies
 from app.core.categorizer import Category
 from app.core.extractors import INDEXABLE_EXTS
 from app.database.models import FileFilter
@@ -110,9 +111,14 @@ class SearchPage(Page):
         mx = get_settings().max_index_size_mb << 20
         eligible, indexed = self.db.content_stats(INDEXABLE_EXTS, mx)
         pending = self.db.content_candidate_count(INDEXABLE_EXTS, mx)
-        self.index_status.setText(f"{indexed:,} of {eligible:,} documents searchable"
-                                  + (f"  ·  {pending:,} waiting" if pending else ""))
-        self.update_btn.setVisible(pending > 0)
+        text = f"{indexed:,} of {eligible:,} documents searchable" + (f"  ·  {pending:,} waiting" if pending else "")
+        waiting = self.db.missing_dep_counts()
+        if waiting:
+            lacking = [c for c in dependencies.COMPONENTS if c.import_name in waiting]
+            text += (f"  ·  {sum(waiting.values()):,} need {', '.join(c.pip_name for c in lacking)} "
+                     f"({dependencies.install_hint(lacking)})")
+        self.index_status.setText(text)
+        self.update_btn.setVisible(pending > 0 or any(c.available for c in dependencies.COMPONENTS if c.import_name in waiting))
 
     def set_query(self, text: str) -> None:
         self.query.setText(text)

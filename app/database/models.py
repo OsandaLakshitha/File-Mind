@@ -16,6 +16,7 @@ class FileRecord:
     created: datetime
     modified: datetime
     category: Category
+    cloud: bool = False      # online-only placeholder (e.g. OneDrive): never read, so never downloaded
 
     # ntpath understands both "\" and "/" so records behave the same everywhere.
     @property
@@ -32,7 +33,8 @@ class FileRecord:
 
     @property
     def kind(self) -> str:
-        return f"{self.ext.upper()} file" if self.ext else "File"
+        base = f"{self.ext.upper()} file" if self.ext else "File"
+        return base + " · online-only" if self.cloud else base
 
 
 @dataclass(slots=True)

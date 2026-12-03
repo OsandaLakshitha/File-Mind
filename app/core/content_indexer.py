@@ -4,10 +4,11 @@ from __future__ import annotations
 import logging
 import os
 import threading
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from typing import Callable
 
-from app.core.extractors import INDEXABLE_EXTS, ExtractionError, extract_text
+from app.core.dependencies import COMPONENTS, install_hint
+from app.core.extractors import INDEXABLE_EXTS, ExtractionError, MissingDependency, extract_text
 from app.database.database import Database
 
 log = logging.getLogger(__name__)
@@ -19,12 +20,17 @@ class IndexResult:
     skipped: int = 0
     cancelled: bool = False
     ok: bool = True
+    missing: dict[str, int] = field(default_factory=dict)   # package -> documents waiting for it
 
     @property
     def summary(self) -> str:
         s = f"Document index updated  ·  {self.indexed:,} indexed"
         if self.skipped:
             s += f"  ·  {self.skipped:,} skipped (no readable text)"
+        if self.missing:
+            from app.core.dependencies import COMPONENTS as C
+            hint = install_hint([c for c in C if c.pip_name in self.missing or c.import_name in self.missing])
+            s += f"  ·  {sum(self.missing.values()):,} documents need an extra package ({hint})"
         return s + ("  ·  stopped early" if self.cancelled else "")
 
 
@@ -38,6 +44,9 @@ class ContentIndexer:
         if not self.db.fts_available:
             raise RuntimeError("This SQLite build has no FTS5 support")
         self.db.purge_orphans()
+        for comp in COMPONENTS:                  # a package was installed since last time: retry its files
+            if comp.available:
+                self.db.retry_missing_dep(comp.import_name)
         total = self.db.content_candidate_count(INDEXABLE_EXTS, max_bytes)
         done = 0
         while not cancel.is_set():
@@ -59,6 +68,9 @@ class ContentIndexer:
                     text = extract_text(rec.path, rec.ext)
                     self.db.set_content(rec.id, text, "indexed")
                     res.indexed += 1
+                except MissingDependency as exc:
+                    self.db.set_content(rec.id, None, "missing_dep", exc.package)
+                    res.missing[exc.package] = res.missing.get(exc.package, 0) + 1
                 except ExtractionError as exc:
                     self.db.set_content(rec.id, None, "skipped", str(exc))
                     res.skipped += 1

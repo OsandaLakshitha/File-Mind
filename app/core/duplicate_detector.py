@@ -29,6 +29,8 @@ class DetectResult:
     bytes_hashed: int = 0
     missing: int = 0
     errors: int = 0
+    candidates: int = 0       # files that share their size with at least one other file
+    cloud_only: int = 0       # online-only files that were deliberately not read
     cancelled: bool = False
     ok: bool = True
 
@@ -37,9 +39,20 @@ class DetectResult:
         if self.cancelled:
             return "Duplicate search stopped  ·  hashes computed so far are kept"
         if not self.groups:
-            return f"No duplicates found  ·  {self.files_hashed:,} files compared"
+            msg = ("No two indexed files have the same size, so none can be identical"
+                   if not self.candidates else
+                   f"No duplicates found  ·  {self.candidates:,} files with matching sizes were compared by content")
+            return msg + self._notes()
         return (f"Found {self.groups:,} duplicate group{'s' if self.groups != 1 else ''}  ·  "
-                f"{self.redundant:,} redundant files  ·  {format_size(self.recoverable)} recoverable")
+                f"{self.redundant:,} redundant files  ·  {format_size(self.recoverable)} recoverable") + self._notes()
+
+    def _notes(self) -> str:
+        n = ""
+        if self.cloud_only:
+            n += f"  ·  {self.cloud_only:,} online-only files were not downloaded"
+        if self.errors or self.missing:
+            n += f"  ·  {self.errors + self.missing:,} files could not be read or had changed"
+        return n
 
 
 def unchanged(rec: FileRecord, st: os.stat_result) -> bool:
@@ -52,7 +65,8 @@ class DuplicateDetector:
 
     def run(self, cancel: threading.Event, progress: Progress | None = None) -> DetectResult:
         res = DetectResult()
-        total = self.db.duplicate_candidate_total()
+        total = res.candidates = self.db.duplicate_candidate_total()
+        res.cloud_only = self.db.cloud_only_count()
         done = 0
         for size in self.db.duplicate_size_candidates():
             if cancel.is_set():
@@ -95,7 +109,10 @@ class DuplicateDetector:
                 if progress:
                     progress(done, total, f"Hashing · {f.name}")
                 try:
-                    digest = sha256_file(f.path, cancel)
+                    def _pct(d: int, t: int, f=f) -> None:
+                        if progress and t:
+                            progress(done, total, f"Hashing · {f.name} · {d * 100 // t}%")
+                    digest = sha256_file(f.path, cancel, _pct)
                     if digest is None:
                         return
                     if not unchanged(f, os.stat(f.path)):  # modified while hashing: don't trust the result

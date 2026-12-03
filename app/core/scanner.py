@@ -18,7 +18,27 @@ from app.database.database import Database, FileRow
 log = logging.getLogger(__name__)
 
 FILE_ATTRIBUTE_SYSTEM = 0x4
-FILE_ATTRIBUTE_REPARSE_POINT = 0x400   # symlinks, junctions, OneDrive placeholders
+FILE_ATTRIBUTE_OFFLINE = 0x1000
+FILE_ATTRIBUTE_REPARSE_POINT = 0x400
+FILE_ATTRIBUTE_RECALL_ON_OPEN = 0x40000
+FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS = 0x400000      # OneDrive "online-only": reading would download it
+IO_REPARSE_TAG_MOUNT_POINT = 0xA0000003               # junctions
+IO_REPARSE_TAG_SYMLINK = 0xA000000C
+_LINK_TAGS = (IO_REPARSE_TAG_MOUNT_POINT, IO_REPARSE_TAG_SYMLINK)
+_CLOUD_BITS = FILE_ATTRIBUTE_OFFLINE | FILE_ATTRIBUTE_RECALL_ON_OPEN | FILE_ATTRIBUTE_RECALL_ON_DATA_ACCESS
+
+
+def classify_attributes(attrs: int, reparse_tag: int = 0) -> str:
+    """Decide how to treat a Windows entry: 'skip' (links, system), 'cloud' (online-only) or 'normal'.
+
+    Reparse points are NOT all links: OneDrive/Dropbox files carry the flag too, so only symlinks and
+    junctions are skipped. Online-only files are indexed by name/size but never opened.
+    """
+    if attrs & FILE_ATTRIBUTE_REPARSE_POINT and reparse_tag in _LINK_TAGS:
+        return "skip"
+    if attrs & FILE_ATTRIBUTE_SYSTEM:
+        return "skip"
+    return "cloud" if attrs & _CLOUD_BITS else "normal"
 
 
 class ProtectedPathError(Exception):
@@ -99,6 +119,7 @@ class ScanSummary:
     updated: int = 0
     removed: int = 0
     skipped: int = 0
+    cloud: int = 0
     errors: int = 0
     bytes_seen: int = 0
     elapsed: float = 0.0
@@ -178,7 +199,8 @@ class Scanner:
                 s.skipped += 1
                 return
             st = entry.stat(follow_symlinks=False)
-            if getattr(st, "st_file_attributes", 0) & (FILE_ATTRIBUTE_REPARSE_POINT | FILE_ATTRIBUTE_SYSTEM):
+            kind = classify_attributes(getattr(st, "st_file_attributes", 0), getattr(st, "st_reparse_tag", 0))
+            if kind == "skip":
                 s.skipped += 1
                 return
             if entry.is_dir(follow_symlinks=False):
@@ -197,6 +219,8 @@ class Scanner:
         name = entry.name
         ext = ntpath.splitext(name)[1].lstrip(".").lower()
         created = getattr(st, "st_birthtime", st.st_ctime)
-        batch.append((entry.path, parent, name, ext, st.st_size, created, st.st_mtime, self.cat.categorize(name).value))
+        batch.append((entry.path, parent, name, ext, st.st_size, created, st.st_mtime,
+                      self.cat.categorize(name).value, 1 if kind == "cloud" else 0))
+        s.cloud += kind == "cloud"
         s.seen += 1
         s.bytes_seen += st.st_size

@@ -50,7 +50,7 @@ Controls for unfinished features are disabled and say which phase delivers them.
 
 ## Phase 2 notes
 
-* **Scanner** (`app/core/scanner.py`): iterative `os.scandir` walk; never follows symlinks, junctions or reparse points; skips Windows system-attribute entries and protected folders (Windows, Program Files, ProgramData, Recycle Bin, System Volume Information); honours Settings → Scanning exclusions; inaccessible folders are counted, not fatal; cancellable.
+* **Scanner** (`app/core/scanner.py`): iterative `os.scandir` walk; never follows symlinks or junctions (other Windows reparse points such as OneDrive files are ordinary files); skips Windows system-attribute entries and protected folders (Windows, Program Files, ProgramData, Recycle Bin, System Volume Information); honours Settings → Scanning exclusions; inaccessible folders are counted, not fatal; cancellable.
 * **Incremental**: each batch is compared with the database by size and modified time. Only new/changed rows are written. Files missing from a *completed* scan of a folder are removed from the index; a cancelled scan removes nothing.
 * **Database** (`~/AppData/Roaming/FileMind/filemind.db`): `files` and `scans` tables, per-thread connections, parameterised queries only, whitelisted sort keys. Scan history feeds the storage trend.
 * **UI**: scans run in `ScanThread`; progress is throttled to ~10 Hz; the All Files table pages rows from SQL (500 at a time).
@@ -63,3 +63,9 @@ Controls for unfinished features are disabled and say which phase delivers them.
 * **Content search** (`core/extractors.py`, `core/content_indexer.py`): PDF (pypdf), DOCX (zip + regex, no XML parser) and TXT/MD/CSV only; size-limited by Settings; encrypted, binary or scanned files are recorded as skipped. User queries are reduced to quoted tokens before reaching FTS5.
 * **Inspector**: SHA-256 and metadata (image size, EXIF camera/exposure, GPS *presence* only, PDF pages/title/author) load in worker threads and are cancelled when the selection changes.
 * **Database** migration 2 adds `file_hashes`, `content_index` and the `content_fts` FTS5 table; Phase 2 databases upgrade in place.
+
+## Phase 3.1 fixes
+
+* **OneDrive / cloud folders**: previously *every* Windows reparse point was skipped, which silently dropped OneDrive-managed files. Now only symlinks and junctions are skipped. Online-only placeholders are listed (name, size, dates) but never opened, hashed or indexed, so FileMind can never trigger a download.
+* **Missing packages are no longer silent**: a startup banner, Settings → Application → Components, the Smart Search index line and the Recycle Bin step all name the missing package and the exact `pip install` command. PDFs skipped only because `pypdf` was missing are retried automatically after it is installed.
+* **Duplicate search** reports what it did (files with matching sizes, online-only files not read, unreadable files) and shows per-file hashing percentage.

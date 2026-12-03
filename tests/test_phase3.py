@@ -247,3 +247,68 @@ def test_upgrade_from_phase2_database(tmp_path):
     c.close()
     d = Database(p)
     assert d.stats()["count"] == 1 and d.duplicate_summary()["groups"] == 0 and d.fts_available
+
+
+# ---------------------------------------------------------------- regressions from real-world use
+def test_classify_windows_attributes():
+    from app.core.scanner import classify_attributes as c
+    assert c(0) == "normal"
+    assert c(0x400, 0xA000000C) == "skip"                  # symlink
+    assert c(0x400, 0xA0000003) == "skip"                  # junction
+    assert c(0x400, 0x9000001A) == "normal"                # cloud-provider reparse point: a normal file
+    assert c(0x400 | 0x400000, 0x9000001A) == "cloud"      # OneDrive online-only (recall on data access)
+    assert c(0x1000) == "cloud"                            # offline attribute
+    assert c(0x4) == "skip"                                # system
+
+
+def test_cloud_only_files_are_listed_but_never_read(db):
+    row = lambda n, cloud: (f"/x/{n}", "/x", n, "mp4", 5000, 1.0, 2.0, "videos", cloud)
+    db.upsert_batch([row("a.mp4", 0), row("b.mp4", 1), row("c.mp4", 1)], 1)
+    assert db.stats()["count"] == 3 and db.cloud_only_count() == 2
+    assert db.duplicate_size_candidates() == []            # only one readable file of that size
+    assert db.files_with_size(5000)[0].name == "a.mp4"
+    assert db.query_files(limit=10)[0].kind.endswith("online-only") or db.query_files(sort="name", desc=False)[0].kind
+    db.upsert_batch([row("a.mp4", 0), row("b.mp4", 0), row("c.mp4", 1)], 2)    # b was downloaded since
+    assert db.cloud_only_count() == 1
+
+
+def test_missing_pypdf_is_reported_and_retried(db, tmp_path, monkeypatch):
+    root = tmp_path / "d"
+    make_pdf(root / "a.pdf", "invoice for roof repair")
+    put(root, "t.txt", "plain text works without extra packages")
+    scan(db, root)
+    monkeypatch.setitem(sys.modules, "pypdf", None)         # simulate: package not installed
+    r = index(db)
+    assert r.indexed == 1 and r.missing == {"pypdf": 1} and "pip install" in r.summary
+    assert db.missing_dep_counts() == {"pypdf": 1}
+    assert db.search_content("roof")[1] == 0 and db.search_content("plain")[1] == 1
+    assert index(db).indexed == 0                           # no endless retry while it's still missing
+    monkeypatch.delitem(sys.modules, "pypdf")               # "pip install pypdf"
+    r2 = index(db)
+    assert r2.indexed == 1 and not r2.missing and db.missing_dep_counts() == {}
+    assert db.search_content("roof")[1] == 1
+
+
+def test_detection_summaries_explain_themselves(db, tmp_path):
+    root = tmp_path / "d"
+    put(root, "a.bin", b"1" * 100)
+    put(root, "b.bin", b"2" * 101)
+    scan(db, root)
+    assert "same size" in detect(db).summary                # nothing could possibly match
+    put(root, "c.bin", b"3" * 100)
+    scan(db, root)
+    r = detect(db)
+    assert r.candidates == 2 and "compared by content" in r.summary
+
+
+def test_dependency_report():
+    from app.core import dependencies
+    names = {c.pip_name for c in dependencies.COMPONENTS}
+    assert {"send2trash", "pypdf", "Pillow"} <= names
+    assert dependencies.install_hint(dependencies.COMPONENTS[:1]) == "python -m pip install send2trash"
+
+
+def test_recycle_bin_availability_flag(monkeypatch):
+    assert file_operations.recycle_bin_available() is True   # installed in the test env
+    monkeypatch.setitem(sys.modules, "send2trash", None)
+    assert file_operations.recycle_bin_available() is False

@@ -19,6 +19,14 @@ class ExtractionError(Exception):
     """The file can't be turned into searchable text (encrypted, binary, no text layer, ...)."""
 
 
+class MissingDependency(ExtractionError):
+    """An optional package is not installed. Not the file's fault, so it must be retried later."""
+
+    def __init__(self, package: str) -> None:
+        super().__init__(f"{package} is not installed")
+        self.package = package
+
+
 def extract_text(path: str, ext: str) -> str:
     ext = ext.lower()
     if ext in TEXT_EXTS:
@@ -62,7 +70,7 @@ def _pdf(path: str) -> str:
     try:
         from pypdf import PdfReader
     except ImportError as exc:
-        raise ExtractionError("pypdf not installed") from exc
+        raise MissingDependency("pypdf") from exc
     try:
         r = PdfReader(path)
         if r.is_encrypted:

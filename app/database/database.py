@@ -68,6 +68,7 @@ MIGRATIONS: list[str] = [
         note TEXT
     );
     """,
+    "ALTER TABLE files ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0;",
 ]
 
 # Whitelist: sort keys come from the UI, never interpolate them unchecked.
@@ -76,7 +77,7 @@ SORT_COLUMNS = {
     "modified": "modified", "created": "created", "location": "folder COLLATE NOCASE",
 }
 
-FileRow = tuple[str, str, str, str, int, float, float, str]   # path, folder, name, ext, size, created, modified, category
+FileRow = tuple[str, str, str, str, int, float, float, str, int]   # path, folder, name, ext, size, created, modified, category, cloud
 
 
 def _esc(s: str) -> str:
@@ -116,7 +117,7 @@ def _where(f: FileFilter | None) -> tuple[str, list]:
 
 def _record(r: sqlite3.Row) -> FileRecord:
     return FileRecord(r["id"], r["path"], r["size"], datetime.fromtimestamp(r["created"]),
-                      datetime.fromtimestamp(r["modified"]), Category(r["category"]))
+                      datetime.fromtimestamp(r["modified"]), Category(r["category"]), bool(r["cloud"]))
 
 
 class Database:
@@ -168,21 +169,21 @@ class Database:
             return 0, 0
         c = self.conn()
         marks = ",".join("?" * len(rows))
-        existing = {p.lower(): (s, m) for p, s, m in c.execute(
-            f"SELECT path, size, modified FROM files WHERE path IN ({marks})", [r[0] for r in rows])}
+        existing = {p.lower(): (s, m, cl) for p, s, m, cl in c.execute(
+            f"SELECT path, size, modified, cloud FROM files WHERE path IN ({marks})", [r[0] for r in rows])}
         new, changed, same = [], [], []
         for r in rows:
             old = existing.get(r[0].lower())
             if old is None:
                 new.append((*r, scan_id))
-            elif old != (r[4], r[6]):
-                changed.append((r[1], r[2], r[3], r[4], r[5], r[6], r[7], scan_id, r[0]))
+            elif old != (r[4], r[6], r[8]):
+                changed.append((r[1], r[2], r[3], r[4], r[5], r[6], r[7], r[8], scan_id, r[0]))
             else:
                 same.append((scan_id, r[0]))
         with c:
-            c.executemany("INSERT INTO files(path,folder,name,ext,size,created,modified,category,last_seen_scan) "
-                          "VALUES (?,?,?,?,?,?,?,?,?)", new)
-            c.executemany("UPDATE files SET folder=?,name=?,ext=?,size=?,created=?,modified=?,category=?,"
+            c.executemany("INSERT INTO files(path,folder,name,ext,size,created,modified,category,cloud,last_seen_scan) "
+                          "VALUES (?,?,?,?,?,?,?,?,?,?)", new)
+            c.executemany("UPDATE files SET folder=?,name=?,ext=?,size=?,created=?,modified=?,category=?,cloud=?,"
                           "last_seen_scan=? WHERE path=?", changed)
             c.executemany("UPDATE files SET last_seen_scan=? WHERE path=?", same)
         return len(new), len(changed)
@@ -276,14 +277,14 @@ class Database:
     # -- duplicates ----------------------------------------------------------
     def duplicate_size_candidates(self) -> list[int]:
         return [r[0] for r in self.conn().execute(
-            "SELECT size FROM files WHERE size > 0 GROUP BY size HAVING COUNT(*) > 1 ORDER BY size DESC")]
+            "SELECT size FROM files WHERE size > 0 AND cloud = 0 GROUP BY size HAVING COUNT(*) > 1 ORDER BY size DESC")]
 
     def duplicate_candidate_total(self) -> int:
-        return self.conn().execute("SELECT COALESCE(SUM(c),0) FROM (SELECT COUNT(*) c FROM files WHERE size > 0 "
+        return self.conn().execute("SELECT COALESCE(SUM(c),0) FROM (SELECT COUNT(*) c FROM files WHERE size > 0 AND cloud = 0 "
                                    "GROUP BY size HAVING c > 1)").fetchone()[0]
 
     def files_with_size(self, size: int) -> list[FileRecord]:
-        return [_record(r) for r in self.conn().execute("SELECT * FROM files WHERE size=? ORDER BY id", (size,))]
+        return [_record(r) for r in self.conn().execute("SELECT * FROM files WHERE size=? AND cloud=0 ORDER BY id", (size,))]
 
     def valid_hashes(self, ids: Sequence[int]) -> dict[int, str]:
         """Cached SHA-256 values that still match the file's recorded size and modified time."""
@@ -342,7 +343,7 @@ class Database:
     # -- content index ---------------------------------------------------------
     def _eligible(self, exts: Sequence[str], max_size: int) -> tuple[str, list]:
         marks = ",".join("?" * len(exts))
-        return f"f.ext IN ({marks}) AND f.size > 0 AND f.size <= ?", [*exts, max_size]
+        return f"f.ext IN ({marks}) AND f.size > 0 AND f.size <= ? AND f.cloud = 0", [*exts, max_size]
 
     def content_candidates(self, exts: Sequence[str], max_size: int, limit: int = 200) -> list[FileRecord]:
         cond, params = self._eligible(exts, max_size)
@@ -401,3 +402,17 @@ class Database:
             f"JOIN files ON files.id=content_fts.rowid WHERE content_fts MATCH ?{extra} "
             f"ORDER BY bm25(content_fts) LIMIT ?", [match, *params, limit]).fetchall()
         return [(_record(r), r["snip"] or "") for r in rows], total
+
+    def cloud_only_count(self) -> int:
+        return self.conn().execute("SELECT COUNT(*) FROM files WHERE cloud=1").fetchone()[0]
+
+    def missing_dep_counts(self) -> dict[str, int]:
+        """Documents that couldn't be indexed only because an optional package isn't installed."""
+        return {r[0]: r[1] for r in self.conn().execute(
+            "SELECT note, COUNT(*) FROM content_index WHERE status='missing_dep' GROUP BY note")}
+
+    def retry_missing_dep(self, package: str) -> None:
+        """The package is installed now: forget the 'missing' marks so those files are indexed again."""
+        c = self.conn()
+        with c:
+            c.execute("DELETE FROM content_index WHERE status='missing_dep' AND note=?", (package,))

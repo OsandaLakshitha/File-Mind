@@ -20,6 +20,14 @@ class RecycleBinUnavailable(RuntimeError):
     pass
 
 
+def recycle_bin_available() -> bool:
+    try:
+        import send2trash  # noqa: F401
+        return True
+    except ImportError:
+        return False
+
+
 @dataclass
 class TrashResult:
     moved: list[FileRecord] = field(default_factory=list)
@@ -49,7 +57,8 @@ def move_to_recycle_bin(files: list[FileRecord], db: Database | None = None,
     try:
         from send2trash import send2trash
     except ImportError as exc:
-        raise RecycleBinUnavailable("send2trash is not installed; nothing was deleted.") from exc
+        raise RecycleBinUnavailable("The send2trash package is missing, so nothing was moved or deleted. "
+                                    "Install it with: python -m pip install send2trash") from exc
     res = TrashResult()
     for i, f in enumerate(files, 1):
         if cancel is not None and cancel.is_set():

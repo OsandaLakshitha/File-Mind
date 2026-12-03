@@ -93,6 +93,13 @@ class ScanStrip(QFrame):
         state.task_finished.connect(self._task_finished)
         state.task_failed.connect(lambda k, m: self._failed(m))
 
+    def notify(self, icon: str, role: str, text: str, seconds: int = 20) -> None:
+        """Show a passive message (e.g. missing components) without any scan running."""
+        if self.state.busy:
+            return
+        self._show(icon, role, text, False)
+        self._hide_timer.start(seconds * 1000)
+
     def _show(self, icon: str, role: str, text: str, scanning: bool) -> None:
         self._hide_timer.stop()
         self.icon.set_icon(icon)
@@ -129,6 +136,10 @@ class ScanStrip(QFrame):
         if s.status == "completed":
             msg = (f"Scan complete  ·  {s.seen:,} files ({format_size(s.bytes_seen)})  ·  {s.added:,} new  ·  "
                    f"{s.updated:,} updated  ·  {s.removed:,} removed")
+            if s.cloud:
+                msg += f"  ·  {s.cloud:,} online-only (listed, never downloaded)"
+            if s.skipped:
+                msg += f"  ·  {s.skipped:,} skipped (links, system or excluded)"
             if s.errors:
                 msg += f"  ·  {s.errors} folder{'s' if s.errors != 1 else ''} not accessible"
             self._show("check", "success", msg, False)

@@ -196,7 +196,9 @@ class Inspector(Card):
         hw.setLayout(self._hash_box)
         self._host.addWidget(hw)
         cached = self.state.db.valid_hashes([r.id]).get(r.id)
-        if cached:
+        if r.cloud:
+            self._hash_box.addWidget(label("Online-only file. FileMind won’t download it just to hash it.", "caption", wrap=True))
+        elif cached:
             self._show_hash(cached)
         elif exists:
             self._hash_button()
@@ -207,7 +209,7 @@ class Inspector(Card):
             show = Button("Show in folder", "ghost", "folder-open")
             show.clicked.connect(lambda: reveal_in_file_manager(r.path))
             self._host.addWidget(show, 0, Qt.AlignLeft)
-            if r.ext in IMAGE_EXTS or r.ext == "pdf":
+            if not r.cloud and (r.ext in IMAGE_EXTS or r.ext == "pdf"):
                 self._start(lambda cancel, prog: read_metadata(r.path, r.ext), "meta")
 
     # -- jobs --------------------------------------------------------------------

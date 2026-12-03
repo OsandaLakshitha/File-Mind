@@ -5,9 +5,10 @@ from pathlib import Path
 
 from PySide6.QtCore import QSize, QUrl, Qt
 from PySide6.QtGui import QDesktopServices
-from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout, QLineEdit, QListWidget, QMessageBox, QPlainTextEdit,
+from PySide6.QtWidgets import (QComboBox, QFileDialog, QFrame, QHBoxLayout, QLineEdit, QListWidget, QLabel, QMessageBox, QPlainTextEdit,
                                QScrollArea, QSpinBox, QStackedWidget, QVBoxLayout, QWidget, QGridLayout)
 
+from app.core import dependencies
 from app.ui.components.page import Page
 from app.ui.components.widgets import Button, Card, Segmented, Switch, divider, label
 from app.ui.theme import theme
@@ -26,7 +27,10 @@ def setting_row(title: str, desc: str, control: QWidget, stacked: bool = False) 
     if desc:
         col.addWidget(label(desc, "caption", wrap=True))
     lay.addLayout(col, 1)
-    lay.addWidget(control, 0, Qt.AlignVCenter if not stacked else Qt.AlignLeft)
+    if stacked and isinstance(control, QLabel):
+        lay.addWidget(control)          # wrapped text needs the full width to size itself correctly
+    else:
+        lay.addWidget(control, 0, Qt.AlignVCenter if not stacked else Qt.AlignLeft)
     if stacked:
         control.setSizePolicy(control.sizePolicy().horizontalPolicy(), control.sizePolicy().verticalPolicy())
     return w
@@ -196,8 +200,16 @@ class SettingsPage(Page):
         logs.clicked.connect(lambda: open_folder(logs_dir()))
         about = label(f"{APP_NAME} is a local-first file manager that organizes, searches and cleans your files "
                       "without sending anything off your computer.", "caption", wrap=True)
+        parts = []
+        for comp in dependencies.COMPONENTS:
+            parts.append(f"{'✓' if comp.available else '✗ missing'}  {comp.pip_name} — {comp.purpose}")
+        lacking = dependencies.missing()
+        comps = label("\n".join(parts) + (f"\n\nTo fix, run in your FileMind environment:\n{dependencies.install_hint(lacking)}\n"
+                                         "then restart FileMind." if lacking else ""), "caption", wrap=True)
+        comps.setTextInteractionFlags(Qt.TextSelectableByMouse)
         v.addWidget(group(
             setting_row("Version", f"{APP_NAME} {APP_VERSION} (Phase 3 preview) · Python {sys.version.split()[0]}", QWidget()),
+            setting_row("Components", "Optional packages FileMind uses for some features.", comps, stacked=True),
             setting_row("About FileMind", "", about, stacked=True),
             setting_row("Logs", "Diagnostic logs are stored locally.", logs),
         ))

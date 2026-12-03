@@ -8,6 +8,7 @@ from PySide6.QtGui import QKeySequence, QShortcut
 from PySide6.QtWidgets import (QApplication, QGraphicsOpacityEffect, QHBoxLayout, QLineEdit, QStackedWidget,
                                QVBoxLayout, QWidget, QMainWindow)
 
+from app.core import dependencies
 from app.ui import icons
 from app.ui.components.page import Page
 from app.ui.components.scan_strip import ScanStrip
@@ -129,6 +130,12 @@ class MainWindow(QMainWindow):
         self._apply_theme()
         start = self.s.last_page if self.s.startup_page == "last" and self.s.last_page in self.pages else "home"
         self.go(start, animate=False)
+        lacking = dependencies.missing()
+        if lacking:
+            log.warning("Missing optional components: %s", ", ".join(c.pip_name for c in lacking))
+            self.scan_strip.notify("info", "warning", "Some components are missing: "
+                                   + ", ".join(c.pip_name for c in lacking) + ". Run  " + dependencies.install_hint(lacking)
+                                   + "  then restart. Details in Settings → Application.", 30)
 
     # -- navigation --------------------------------------------------------
     def go(self, key: str, payload=None, animate: bool = True) -> None:
