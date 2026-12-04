@@ -13,6 +13,9 @@ class Component:
 
     @property
     def available(self) -> bool:
+        if self.import_name == "imageio_ffmpeg":          # a system-wide ffmpeg works just as well
+            from app.core import media
+            return media.find_ffmpeg() is not None
         try:
             importlib.import_module(self.import_name)
             return True
@@ -24,6 +27,7 @@ COMPONENTS = (
     Component("send2trash", "send2trash", "moving files to the Recycle Bin"),
     Component("pypdf", "pypdf", "searching inside PDFs and showing page counts"),
     Component("PIL", "Pillow", "image dimensions and EXIF details"),
+    Component("imageio_ffmpeg", "imageio-ffmpeg", "finding the same video saved as different files (needs ffmpeg)"),
 )
 
 

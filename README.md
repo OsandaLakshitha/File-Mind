@@ -69,3 +69,9 @@ Controls for unfinished features are disabled and say which phase delivers them.
 * **OneDrive / cloud folders**: previously *every* Windows reparse point was skipped, which silently dropped OneDrive-managed files. Now only symlinks and junctions are skipped. Online-only placeholders are listed (name, size, dates) but never opened, hashed or indexed, so FileMind can never trigger a download.
 * **Missing packages are no longer silent**: a startup banner, Settings → Application → Components, the Smart Search index line and the Recycle Bin step all name the missing package and the exact `pip install` command. PDFs skipped only because `pypdf` was missing are retried automatically after it is installed.
 * **Duplicate search** reports what it did (files with matching sizes, online-only files not read, unreadable files) and shows per-file hashing percentage.
+
+## Phase 3.2
+
+* **Same video, different files** (`core/video_matcher.py`, `core/media.py`): Duplicates → *Similar videos*. FileMind reads each video's length and size with ffmpeg, then — only for videos whose length matches another's (±2 s or 2 %) — compares small fingerprints of six frames taken at fixed fractions of the runtime. Different names, containers, resolutions and bitrates still match; different episodes and black/flat frames do not. Results are cached in SQLite. Nothing is modified; removal uses the same verified plan, Recycle-Bin-only path and confirmation as identical files, plus an extra acknowledgement because these files aren't byte-identical.
+* ffmpeg is taken from the system PATH or the `imageio-ffmpeg` package (`python -m pip install imageio-ffmpeg`). Phase 6 packaging must bundle that binary.
+* Fixed: *Calculate SHA-256* raised `OverflowError` for files over 2 GB (a 32-bit Qt signal carried byte counts).

@@ -189,6 +189,8 @@ class Inspector(Card):
         self._host.addWidget(mw)
 
         self._host.addWidget(label("SHA-256", "overline"))
+        self._host.addWidget(label("A fingerprint of the file’s exact contents. Two files with the same value "
+                                   "are identical, byte for byte.", "faint", wrap=True))
         self._hash_box = QVBoxLayout()
         self._hash_box.setSpacing(6)
         self._hash_box.setContentsMargins(0, 0, 0, 0)
@@ -263,7 +265,7 @@ class Inspector(Card):
                 lb.setTextInteractionFlags(Qt.TextSelectableByMouse)
                 self._meta_box.addWidget(lb)
 
-    def _on_progress(self, token: int, done: int, total: int) -> None:
+    def _on_progress(self, token: int, done, total) -> None:
         if self._current(token) and token % 10 == 1 and total and getattr(self, "_progress", None):
             try:
                 self._progress.setText(f"Hashing… {done * 100 // total}%")

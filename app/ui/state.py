@@ -11,6 +11,7 @@ from app.core.duplicate_detector import DuplicateDetector, RemovalPlan
 from app.core.extractors import INDEXABLE_EXTS
 from app.core.file_operations import move_to_recycle_bin
 from app.core.scanner import ScanOptions
+from app.core.video_matcher import VideoMatcher
 from app.database.database import Database
 from app.utils.config import database_path, get_settings
 from app.workers.scan_worker import ScanThread
@@ -124,6 +125,10 @@ class AppState(QObject):
     def start_duplicate_search(self) -> bool:
         return self.start_task("duplicates", "Searching for duplicate files",
                                lambda cancel, prog: DuplicateDetector(self.db).run(cancel, prog))
+
+    def start_video_search(self) -> bool:
+        return self.start_task("videos", "Looking for the same video saved more than once",
+                               lambda cancel, prog: VideoMatcher(self.db).run(cancel, prog))
 
     def start_indexing(self, only_if_pending: bool = False) -> bool:
         if not self.db.fts_available:

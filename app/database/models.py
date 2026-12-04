@@ -42,9 +42,12 @@ class DuplicateGroup:
     size: int
     files: list[FileRecord]
     sha256: str = ""
+    similar: bool = False      # matched by length + picture content, NOT byte-identical
 
     @property
     def recoverable(self) -> int:
+        if self.similar:        # sizes differ: everything except the largest copy
+            return sum(f.size for f in self.files) - max(f.size for f in self.files)
         return self.size * (len(self.files) - 1)
 
 

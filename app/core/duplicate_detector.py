@@ -132,12 +132,17 @@ class RemovalGroup:
     keep: list[FileRecord]
     remove: list[FileRecord]
     size: int
+    similar: bool = False
 
 
 @dataclass
 class RemovalPlan:
     groups: list[RemovalGroup] = field(default_factory=list)
     problems: list[str] = field(default_factory=list)
+
+    @property
+    def has_similar(self) -> bool:
+        return any(g.similar for g in self.groups)
 
     @property
     def files(self) -> list[FileRecord]:
@@ -187,7 +192,7 @@ def build_removal_plan(selections: list[tuple[DuplicateGroup, set[int]]]) -> Rem
             else:
                 plan.problems.append(f"“{f.name}” changed or disappeared since it was hashed; left alone.")
         if remove:
-            plan.groups.append(RemovalGroup(verified_keep, remove, group.size))
+            plan.groups.append(RemovalGroup(verified_keep, remove, group.size, group.similar))
     return plan
 
 

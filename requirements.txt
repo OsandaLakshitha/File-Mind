@@ -6,3 +6,4 @@ Pillow>=10.0         # Phase 3 – image dimensions / EXIF
 pypdf>=4.0           # Phase 3 – PDF page count + text extraction
 python-docx>=1.1     # Phase 3 – DOCX text extraction
 send2trash>=1.8      # Phase 3 – Recycle Bin support
+imageio-ffmpeg>=0.5   # Phase 3.2 – bundled ffmpeg for same-video matching (a system ffmpeg also works)

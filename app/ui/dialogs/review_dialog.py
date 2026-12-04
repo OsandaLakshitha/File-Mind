@@ -3,7 +3,7 @@ from __future__ import annotations
 
 from PySide6.QtCore import Qt
 from PySide6.QtGui import QFont
-from PySide6.QtWidgets import (QAbstractItemView, QDialog, QHBoxLayout, QHeaderView, QTreeWidget, QTreeWidgetItem,
+from PySide6.QtWidgets import (QAbstractItemView, QCheckBox, QDialog, QHBoxLayout, QHeaderView, QTreeWidget, QTreeWidgetItem,
                                QVBoxLayout)
 
 from app.core.duplicate_detector import RemovalPlan
@@ -41,7 +41,10 @@ class ReviewDialog(QDialog):
         bold.setWeight(QFont.DemiBold)
         c = theme().c
         for g in plan.groups:
-            top = QTreeWidgetItem(tree, [f"{(g.keep + g.remove)[0].name}  ·  {format_size(g.size)} each"])
+            copies = len(g.keep) + len(g.remove)
+            head = (f"{(g.keep + g.remove)[0].name}  ·  {copies} copies of the same video" if g.similar
+                    else f"{(g.keep + g.remove)[0].name}  ·  {format_size(g.size)} each")
+            top = QTreeWidgetItem(tree, [head])
             top.setFirstColumnSpanned(True)
             top.setFont(0, bold)
             top.setFlags(Qt.ItemIsEnabled)
@@ -63,6 +66,16 @@ class ReviewDialog(QDialog):
             warn.setStyleSheet(f"color:{c['warning']};")
             lay.addWidget(warn)
 
+        self.ack = None
+        if plan.has_similar:
+            warn = label("Some of these files are not byte-identical. They were matched because they have the same "
+                         "length and the same pictures, so quality, audio tracks or subtitles may differ. "
+                         "The copy marked “Stays” is kept.", "caption", wrap=True)
+            warn.setStyleSheet(f"color:{c['warning']};")
+            lay.addWidget(warn)
+            self.ack = QCheckBox("I’ve checked that the files marked “Recycle Bin” are not the ones I want to keep")
+            lay.addWidget(self.ack)
+
         row = QHBoxLayout()
         row.addStretch(1)
         cancel = Button("Cancel")
@@ -70,6 +83,9 @@ class ReviewDialog(QDialog):
         cancel.clicked.connect(self.reject)
         go = Button("Move to Recycle Bin", "primary", "trash")
         go.clicked.connect(self.accept)
+        if self.ack is not None:
+            go.setEnabled(False)
+            self.ack.toggled.connect(go.setEnabled)
         row.addWidget(cancel)
         row.addWidget(go)
         lay.addLayout(row)

@@ -69,6 +69,17 @@ MIGRATIONS: list[str] = [
     );
     """,
     "ALTER TABLE files ADD COLUMN cloud INTEGER NOT NULL DEFAULT 0;",
+    """
+    CREATE TABLE video_info (
+        file_id INTEGER PRIMARY KEY REFERENCES files(id) ON DELETE CASCADE,
+        size INTEGER NOT NULL,
+        modified REAL NOT NULL,
+        duration REAL NOT NULL,
+        width INTEGER NOT NULL DEFAULT 0,
+        height INTEGER NOT NULL DEFAULT 0,
+        fp TEXT
+    );
+    """,
 ]
 
 # Whitelist: sort keys come from the UI, never interpolate them unchecked.
@@ -416,3 +427,49 @@ class Database:
         c = self.conn()
         with c:
             c.execute("DELETE FROM content_index WHERE status='missing_dep' AND note=?", (package,))
+
+    # -- video matching ----------------------------------------------------------
+    def videos_needing_probe(self) -> list[FileRecord]:
+        return [_record(r) for r in self.conn().execute(
+            "SELECT f.* FROM files f LEFT JOIN video_info v ON v.file_id=f.id WHERE f.category='videos' AND "
+            "f.cloud=0 AND f.size>0 AND (v.file_id IS NULL OR v.size!=f.size OR v.modified!=f.modified) ORDER BY f.id")]
+
+    def set_video_info(self, file_id: int, duration: float, width: int, height: int) -> None:
+        c = self.conn()
+        with c:
+            c.execute("INSERT OR REPLACE INTO video_info(file_id,size,modified,duration,width,height,fp) "
+                      "SELECT id,size,modified,?,?,?,NULL FROM files WHERE id=?", (duration, width, height, file_id))
+
+    def set_video_fp(self, file_id: int, fp: str) -> None:
+        c = self.conn()
+        with c:
+            c.execute("UPDATE video_info SET fp=? WHERE file_id=?", (fp, file_id))
+
+    def video_infos(self) -> list[tuple[int, float, str | None]]:
+        """(file id, duration, fingerprint-or-None) for videos whose cached details are still current."""
+        return [(r[0], r[1], r[2]) for r in self.conn().execute(
+            "SELECT v.file_id, v.duration, v.fp FROM video_info v JOIN files f ON f.id=v.file_id "
+            "WHERE v.size=f.size AND v.modified=f.modified AND v.duration > 0")]
+
+    def video_info_map(self, ids: Sequence[int]) -> dict[int, tuple[float, int, int]]:
+        out: dict[int, tuple[float, int, int]] = {}
+        for i in range(0, len(ids), 500):
+            chunk = list(ids[i:i + 500])
+            marks = ",".join("?" * len(chunk))
+            for r in self.conn().execute(f"SELECT file_id, duration, width, height FROM video_info "
+                                         f"WHERE file_id IN ({marks})", chunk):
+                out[r[0]] = (r[1], r[2], r[3])
+        return out
+
+    def get_files(self, ids: Sequence[int]) -> list[FileRecord]:
+        out: list[FileRecord] = []
+        for i in range(0, len(ids), 500):
+            chunk = list(ids[i:i + 500])
+            marks = ",".join("?" * len(chunk))
+            out.extend(_record(r) for r in self.conn().execute(f"SELECT * FROM files WHERE id IN ({marks})", chunk))
+        return out
+
+    def video_counts(self) -> tuple[int, int]:
+        """(videos indexed, videos with a usable length)"""
+        n = self.conn().execute("SELECT COUNT(*) FROM files WHERE category='videos' AND cloud=0").fetchone()[0]
+        return n, len(self.video_infos())

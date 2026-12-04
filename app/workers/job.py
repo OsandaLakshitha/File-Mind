@@ -15,7 +15,8 @@ log = logging.getLogger(__name__)
 class JobSignals(QObject):
     result = Signal(int, object)     # token, value
     error = Signal(int, str)
-    progress = Signal(int, int, int)  # token, done, total
+    # done/total are BYTES: a plain `int` Signal is 32-bit in Qt and overflows on files over 2 GB.
+    progress = Signal(int, object, object)  # token, done, total
 
 
 class Job(QRunnable):
@@ -27,8 +28,16 @@ class Job(QRunnable):
         self.token, self.fn, self.signals, self.cancel, self.db = token, fn, signals, cancel, db
 
     def run(self) -> None:
+        last = [-1]
+
+        def progress(done: int, total: int) -> None:
+            pct = done * 100 // total if total else 0
+            if pct != last[0]:                  # at most ~100 updates per job, however large the file
+                last[0] = pct
+                self.signals.progress.emit(self.token, done, total)
+
         try:
-            value = self.fn(self.cancel, lambda d, t: self.signals.progress.emit(self.token, d, t))
+            value = self.fn(self.cancel, progress)
             if not self.cancel.is_set():
                 self.signals.result.emit(self.token, value)
         except Exception as exc:

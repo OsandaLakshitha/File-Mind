@@ -10,7 +10,7 @@ from typing import Callable
 
 log = logging.getLogger(__name__)
 
-CHUNK = 1024 * 1024
+CHUNK = 8 * 1024 * 1024      # fewer GIL hand-offs between the worker and a busy UI thread
 IMAGE_EXTS = {"jpg", "jpeg", "png", "gif", "bmp", "webp", "tif", "tiff", "heic", "ico"}
 
 
