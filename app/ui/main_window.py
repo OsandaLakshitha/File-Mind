@@ -2,10 +2,11 @@
 from __future__ import annotations
 
 import logging
+import os
 
 from PySide6.QtCore import QEasingCurve, QPropertyAnimation, Qt
 from PySide6.QtGui import QKeySequence, QShortcut
-from PySide6.QtWidgets import (QApplication, QGraphicsOpacityEffect, QHBoxLayout, QLineEdit, QStackedWidget,
+from PySide6.QtWidgets import (QApplication, QMessageBox, QGraphicsOpacityEffect, QHBoxLayout, QLineEdit, QStackedWidget,
                                QVBoxLayout, QWidget, QMainWindow)
 
 from app.core import dependencies
@@ -108,7 +109,7 @@ class MainWindow(QMainWindow):
 
         self.pages: dict[str, Page] = {
             "home": HomePage(state), "files": AllFilesPage(state), "categories": CategoriesPage(state),
-            "search": SearchPage(state), "duplicates": DuplicatesPage(state), "organizer": OrganizerPage(),
+            "search": SearchPage(state), "duplicates": DuplicatesPage(state), "organizer": OrganizerPage(state),
             "analytics": AnalyticsPage(state), "settings": SettingsPage(self.set_theme_mode, state),
         }
         self._keys = list(self.pages)
@@ -122,6 +123,7 @@ class MainWindow(QMainWindow):
         self.topbar.theme_btn.clicked.connect(self._toggle_theme)
         theme().changed.connect(self._apply_theme)
         state.data_changed.connect(self._refresh_pages)
+        state.task_finished.connect(self._report_failures)
 
         for i, key in enumerate(self._keys[:8], 1):
             QShortcut(QKeySequence(f"Ctrl+{i}"), self, activated=lambda k=key: self.go(k))
@@ -164,6 +166,18 @@ class MainWindow(QMainWindow):
         a.finished.connect(lambda: w.setGraphicsEffect(None))
         a.start(QPropertyAnimation.DeleteWhenStopped)
         self._anim = a
+
+    def _report_failures(self, kind: str, result) -> None:
+        """One place that tells the user which files an operation could not handle, and why."""
+        failed = getattr(result, "failed", None)
+        if not failed:
+            return
+        lines = "\n".join(f"• {os.path.basename(str(p))}: {why}" for p, why in failed[:8])
+        more = f"\n…and {len(failed) - 8} more." if len(failed) > 8 else ""
+        QMessageBox.warning(self, "Some files were not changed",
+                            f"{len(failed)} file{'s' if len(failed) != 1 else ''} could not be handled and "
+                            f"{'were' if len(failed) != 1 else 'was'} left exactly as {'they were' if len(failed) != 1 else 'it was'}:"
+                            f"\n\n{lines}{more}")
 
     def _refresh_pages(self) -> None:
         for page in self.pages.values():

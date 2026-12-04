@@ -95,10 +95,6 @@ class DuplicatesPage(Page):
             self.last_result = result
         elif kind == "videos":
             self.last_video = result
-        elif kind == "trash" and result.failed:
-            lines = "\n".join(f"• {f.name}: {why}" for f, why in result.failed[:6])
-            QMessageBox.warning(self, "Some files could not be moved",
-                                f"{len(result.failed)} file(s) were left where they are:\n\n{lines}")
 
     # -- refresh -----------------------------------------------------------------
     def refresh(self) -> None:

@@ -1,96 +1,274 @@
 from __future__ import annotations
 
-from pathlib import PureWindowsPath
+import logging
+import os
 
 from PySide6.QtCore import Qt
-from PySide6.QtWidgets import QAbstractItemView, QHBoxLayout, QHeaderView, QTableWidget, QTableWidgetItem
+from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHeaderView, QMessageBox, QTableWidget,
+                               QTableWidgetItem, QVBoxLayout, QWidget)
 
-from app.core.categorizer import Category, categorize
+from app.core.organizer import OrganizePlan, plan_organize
+from app.core.scanner import ProtectedPathError
 from app.ui.components.page import Page
-from app.ui.components.widgets import Button, Card, EmptyState, Notice, divider, label
-from app.utils import sample_data as sd
+from app.ui.components.widgets import (Button, Card, ElidedLabel, EmptyState, IconLabel, clear_layout, label)
+from app.ui.dialogs.bulk_dialogs import PreviewDialog
+from app.ui.state import AppState
+from app.ui.theme import theme
 from app.utils.config import get_settings
-from app.utils.helpers import format_size
+from app.utils.helpers import format_size, relative_time
 
-
-def destination_key(name: str) -> str:
-    cat = categorize(name)
-    if cat == Category.APPLICATIONS:
-        return "installers"
-    return cat.value if cat.value in ("documents", "images", "videos", "audio", "archives") else "other"
+log = logging.getLogger(__name__)
+KIND_ICON = {"organize": "layers", "move": "folder-open", "copy": "copy", "rename": "files",
+             "categorize": "grid", "trash": "trash"}
 
 
 class OrganizerPage(Page):
-    """Proposal review for the Downloads organizer. Nothing moves in Phase 1."""
+    """Proposes where each loose file in a folder should go. Nothing moves until you approve it row by row,
+    confirm the summary, and even then every step is logged so the whole batch can be undone."""
 
-    def __init__(self) -> None:
-        super().__init__("Smart Organizer", "Review proposed moves for your Downloads folder. You approve every change.",
-                         scroll=False)
-        self.body.addWidget(Notice("Showing a sample Downloads folder. Executing approved moves and undo arrive in Phase 4."))
-        dests = get_settings().destinations
+    def __init__(self, state: AppState) -> None:
+        self.pick_btn = Button("Choose Folder…", "default", "folder-open")
+        super().__init__("Smart Organizer", "Review proposed moves for a folder. You approve every change, "
+                         "and every batch can be undone.", scroll=True, actions=[self.pick_btn])
+        self.state, self.db = state, state.db
+        self.folder = get_settings().default_scan_dir
+        self.plan: OrganizePlan | None = None
+        self.pick_btn.clicked.connect(self._pick)
+        state.busy_changed.connect(lambda _b: self._sync_buttons())
+
+        host = QWidget()
+        self.content = QVBoxLayout(host)
+        self.content.setContentsMargins(0, 0, 0, 0)
+        self.content.setSpacing(14)
+        self.body.addWidget(host)
+        self.history = Card(12)
+        self.history.lay.setSpacing(0)
+        self.body.addWidget(self.history)
+        self.body.addStretch(1)
+        self.refresh()
+
+    # -- folder / plan ----------------------------------------------------------
+    def _pick(self) -> None:
+        p = QFileDialog.getExistingDirectory(self, "Choose a folder to organize", self.folder)
+        if p:
+            self.folder = p
+            self.refresh()
+
+    def refresh(self) -> None:
+        clear_layout(self.content)
+        self.plan = None
+        self.table = None
+        try:
+            if not os.path.isdir(self.folder):
+                raise FileNotFoundError(self.folder)
+            settings = get_settings()
+            paths = [e.path for e in os.scandir(self.folder) if e.is_file(follow_symlinks=False)]
+            self.plan = plan_organize(self.folder, settings.destinations, settings.conflict_behavior,
+                                      self.db.manual_categories(paths))
+        except ProtectedPathError as exc:
+            self._message("shield", "This folder can’t be organized", str(exc))
+        except OSError as exc:
+            self._message("folder-open", "Choose a folder to organize",
+                          f"FileMind couldn’t read “{self.folder}” ({exc.strerror or exc}). Pick another folder.")
+        else:
+            self._build()
+        self._build_history()
+
+    def _message(self, icon: str, title: str, text: str) -> None:
+        c = Card(0)
+        c.setMinimumHeight(300)
+        c.lay.addWidget(EmptyState(icon, title, text, "Choose Folder…", self._pick))
+        self.content.addWidget(c)
+
+    def _build(self) -> None:
+        plan = self.plan
+        head = QHBoxLayout()
+        head.setSpacing(10)
+        head.addWidget(IconLabel("folder", "text2", 16))
+        path = ElidedLabel(plan.folder, "mono")
+        head.addWidget(path, 1)
+        refresh = Button("Refresh", "ghost", "refresh")
+        refresh.clicked.connect(self.refresh)
+        head.addWidget(refresh)
+        self.content.addLayout(head)
+
+        if not plan.rows:
+            c = Card(0)
+            c.setMinimumHeight(260)
+            ignored = f" {len(plan.ignored)} item(s) were ignored." if plan.ignored else ""
+            c.lay.addWidget(EmptyState("check", "Nothing to organize",
+                                       "There are no loose files here that need sorting." + ignored,
+                                       "Choose Another Folder…", self._pick))
+            self.content.addWidget(c)
+            return
 
         tools = QHBoxLayout()
         tools.setSpacing(8)
-        b1, b2 = Button("Approve all"), Button("Clear approvals", "ghost")
-        b1.clicked.connect(lambda: self._set_all(True))
-        b2.clicked.connect(lambda: self._set_all(False))
-        tools.addWidget(b1)
-        tools.addWidget(b2)
+        a, b = Button("Approve all"), Button("Clear approvals", "ghost")
+        a.clicked.connect(lambda: self._set_all(True))
+        b.clicked.connect(lambda: self._set_all(False))
+        tools.addWidget(a)
+        tools.addWidget(b)
         tools.addStretch(1)
         self.summary = label("", "caption")
+        self.summary.setMinimumWidth(120)
+        self.summary.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
         tools.addWidget(self.summary)
-        tools.addWidget(Button("Apply Approved Moves", "primary", "check").unavailable("Phase 4"))
-        self.body.addLayout(tools)
+        self.go_btn = Button("Move Approved Files", "primary", "check")
+        self.go_btn.clicked.connect(self._execute)
+        tools.addWidget(self.go_btn)
+        self.content.addLayout(tools)
 
-        items = sd.organizer_inputs()
-        self.table = QTableWidget(len(items), 4)
-        self.table.setHorizontalHeaderLabels(["File", "Size", "Move to", "Note"])
-        self.table.verticalHeader().hide()
-        self.table.setShowGrid(False)
-        self.table.setSelectionMode(QAbstractItemView.NoSelection)
-        self.table.setEditTriggers(QAbstractItemView.NoEditTriggers)
-        self.table.verticalHeader().setDefaultSectionSize(38)
-        h = self.table.horizontalHeader()
+        t = QTableWidget(len(plan.rows), 4)
+        self.table = t
+        t.setHorizontalHeaderLabels(["File", "Size", "Move to", "Note"])
+        t.verticalHeader().hide()
+        t.setShowGrid(False)
+        t.setSelectionMode(QAbstractItemView.NoSelection)
+        t.setEditTriggers(QAbstractItemView.NoEditTriggers)
+        t.verticalHeader().setDefaultSectionSize(38)
+        t.setMinimumHeight(min(560, 38 * len(plan.rows) + 40))
+        h = t.horizontalHeader()
         h.setHighlightSections(False)
         h.setDefaultAlignment(Qt.AlignLeft | Qt.AlignVCenter)
         h.setSectionResizeMode(0, QHeaderView.Stretch)
         h.setSectionResizeMode(3, QHeaderView.Stretch)
-        for i, w in ((1, 90), (2, 190)):
+        for i, w in ((1, 90), (2, 150)):
             h.setSectionResizeMode(i, QHeaderView.Interactive)
-            self.table.setColumnWidth(i, w)
-        base = PureWindowsPath(get_settings().default_scan_dir)
-        for r, (name, size, clash) in enumerate(items):
-            it = QTableWidgetItem(name)
-            it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
-            it.setCheckState(Qt.Unchecked)
-            self.table.setItem(r, 0, it)
-            sz = QTableWidgetItem(format_size(size))
+            t.setColumnWidth(i, w)
+        faint = theme().c["text3"]
+        from PySide6.QtGui import QBrush
+        from app.ui.theme import qcolor
+        for r, row in enumerate(plan.rows):
+            it = QTableWidgetItem(row.name)
+            it.setToolTip(row.src)
+            if row.approvable:
+                it.setFlags(Qt.ItemIsEnabled | Qt.ItemIsUserCheckable)
+                it.setCheckState(Qt.Unchecked)                       # never pre-approved
+            else:
+                it.setFlags(Qt.ItemIsEnabled)
+                it.setForeground(QBrush(qcolor(faint)))
+            t.setItem(r, 0, it)
+            sz = QTableWidgetItem(format_size(row.size))
             sz.setTextAlignment(Qt.AlignRight | Qt.AlignVCenter)
-            self.table.setItem(r, 1, sz)
-            folder = dests.get(destination_key(name), "Other")
-            self.table.setItem(r, 2, QTableWidgetItem(f"{base.name}\\{folder}\\"))
-            stem, dot, ext = name.rpartition(".")
-            note = f"A file with this name exists — will be saved as “{stem} (2).{ext}”" if clash else ""
-            self.table.setItem(r, 3, QTableWidgetItem(note))
+            t.setItem(r, 1, sz)
+            t.setItem(r, 2, QTableWidgetItem(f"{row.folder_name}\\"))
+            note = QTableWidgetItem(row.note)
+            if row.note:
+                note.setForeground(QBrush(qcolor(theme().c["warning"])))
+            t.setItem(r, 3, note)
         card = Card(8)
-        card.lay.addWidget(self.table)
-        self.body.addWidget(card, 1)
-
-        hist = Card(0)
-        hist.setFixedHeight(150)
-        hist.lay.addWidget(EmptyState("undo", "No completed operations",
-                                      "Moves you approve will be recorded here, with an Undo option."))
-        self.body.addWidget(hist)
-        self.table.itemChanged.connect(lambda _: self._summarise())
+        card.lay.addWidget(t)
+        self.content.addWidget(card)
+        if plan.ignored:
+            ig = label(f"{len(plan.ignored)} item{'s' if len(plan.ignored) != 1 else ''} ignored: folders, system files, "
+                       "temp files and downloads still in progress.", "faint")
+            ig.setToolTip("\n".join(f"{n} — {why}" for n, why in plan.ignored[:40]))
+            self.content.addWidget(ig)
+        t.itemChanged.connect(lambda _i: self._summarise())
         self._summarise()
+
+    # -- approvals -----------------------------------------------------------------
+    def _approved(self):
+        if self.table is None or self.plan is None:
+            return []
+        return [row for r, row in enumerate(self.plan.rows)
+                if row.approvable and self.table.item(r, 0).checkState() == Qt.Checked]
 
     def _set_all(self, on: bool) -> None:
         self.table.blockSignals(True)
-        for r in range(self.table.rowCount()):
-            self.table.item(r, 0).setCheckState(Qt.Checked if on else Qt.Unchecked)
+        for r, row in enumerate(self.plan.rows):
+            if row.approvable:
+                self.table.item(r, 0).setCheckState(Qt.Checked if on else Qt.Unchecked)
         self.table.blockSignals(False)
         self._summarise()
 
     def _summarise(self) -> None:
-        n = sum(self.table.item(r, 0).checkState() == Qt.Checked for r in range(self.table.rowCount()))
-        self.summary.setText(f"{n} of {self.table.rowCount()} approved")
+        n = len(self._approved())
+        total = sum(r.approvable for r in self.plan.rows)
+        self.summary.setText(f"{n} of {total} approved")
+        self._sync_buttons()
+
+    def _sync_buttons(self) -> None:
+        if getattr(self, "table", None) is not None and hasattr(self, "go_btn"):
+            try:
+                self.go_btn.setEnabled(bool(self._approved()) and not self.state.busy)
+            except RuntimeError:
+                pass
+        self.pick_btn.setEnabled(not self.state.busy)
+
+    def _execute(self) -> None:
+        rows = self._approved()
+        if not rows:
+            return
+        settings = get_settings()
+        if settings.confirm_moves:
+            groups: dict[str, int] = {}
+            for r in rows:
+                groups[r.folder_name] = groups.get(r.folder_name, 0) + 1
+            summary = "  ·  ".join(f"{n} to {name}" for name, n in sorted(groups.items()))
+            dlg = PreviewDialog(self, "Review before moving", f"Move {len(rows):,} file{'s' if len(rows) != 1 else ''}?",
+                                f"{summary}. Nothing is overwritten, and you can undo this afterwards.",
+                                ["File", "Will be moved to", "Note"],
+                                [(r.name, os.path.relpath(r.dst, self.plan.folder), r.note) for r in rows],
+                                f"Move {len(rows):,} Files", "check")
+            if not dlg.exec():
+                return
+        name = os.path.basename(self.plan.folder.rstrip("\\/")) or self.plan.folder
+        self.state.start_operation("organize", f"Organized {name}", [r.to_item() for r in rows],
+                                   settings.conflict_behavior)
+
+    # -- history / undo ----------------------------------------------------------------
+    def _build_history(self) -> None:
+        clear_layout(self.history.lay)
+        t = label("History", "section")
+        t.setContentsMargins(8, 8, 0, 4)
+        self.history.lay.addWidget(t)
+        batches = self.db.recent_batches(8)
+        if not batches:
+            self.history.lay.addWidget(EmptyState("undo", "No completed operations",
+                                                  "Moves, renames and copies you approve are recorded here, "
+                                                  "with an Undo option."))
+            return
+        for b in batches:
+            row = QWidget()
+            lay = QHBoxLayout(row)
+            lay.setContentsMargins(8, 8, 8, 8)
+            lay.setSpacing(12)
+            lay.addWidget(IconLabel(KIND_ICON.get(b.kind, "files"), "accent", 18))
+            col = QVBoxLayout()
+            col.setSpacing(0)
+            col.addWidget(ElidedLabel(b.title, "rowTitle"))
+            col.addWidget(ElidedLabel(f"{b.total:,} item{'s' if b.total != 1 else ''}  ·  {relative_time(b.created)}", "caption"))
+            lay.addLayout(col, 1)
+            if b.undone:
+                lay.addWidget(label("Undone", "caption"))
+            elif not b.undoable:
+                lay.addWidget(label("Restore from the Recycle Bin", "caption"))
+            else:
+                u = Button("Undo", "default", "undo")
+                u.setEnabled(not self.state.busy)
+                self.state.busy_changed.connect(lambda busy, btn=u: self._safe_enable(btn, not busy))
+                u.clicked.connect(lambda _=False, bid=b.id, title=b.title: self._undo(bid, title))
+                lay.addWidget(u)
+            self.history.lay.addWidget(row)
+
+    @staticmethod
+    def _safe_enable(btn, on: bool) -> None:
+        try:
+            btn.setEnabled(on)
+        except RuntimeError:
+            pass
+
+    def _undo(self, batch_id: int, title: str) -> None:
+        ask = QMessageBox(self)
+        ask.setIcon(QMessageBox.Question)
+        ask.setWindowTitle("Undo operation")
+        ask.setText(f"Undo “{title}”?")
+        ask.setInformativeText("Files are moved back to where they were. Anything you changed since is left alone "
+                               "and reported.")
+        ask.setStandardButtons(QMessageBox.Cancel | QMessageBox.Yes)
+        ask.setDefaultButton(QMessageBox.Cancel)
+        ask.button(QMessageBox.Yes).setText("Undo")
+        if ask.exec() == QMessageBox.Yes:
+            self.state.start_undo(batch_id)

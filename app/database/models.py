@@ -75,3 +75,27 @@ class ScanRecord:
     errors: int
     library_files: int
     library_size: int
+
+
+@dataclass(slots=True)
+class BatchRecord:
+    id: int
+    created: datetime
+    kind: str            # organize | move | copy | rename | categorize | trash
+    title: str
+    total: int
+    undone: bool
+    undoable: bool
+
+
+@dataclass(slots=True)
+class OpRecord:
+    id: int
+    batch_id: int
+    kind: str            # move | copy | rename | mkdir | category | trash
+    src: str
+    dst: str
+    size: int
+    mtime: float
+    status: str          # done | undone
+    note: str

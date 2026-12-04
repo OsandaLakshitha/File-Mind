@@ -159,7 +159,7 @@ class SettingsPage(Page):
         gw.setLayout(grid)
 
         conflict = QComboBox()
-        for k, t in (("keep_both", "Keep both (rename the new file)"), ("skip", "Skip the file"), ("ask", "Ask me each time")):
+        for k, t in (("keep_both", "Keep both (rename the new file)"), ("skip", "Skip the file")):
             conflict.addItem(t, k)
         conflict.setCurrentIndex(max(0, conflict.findData(self.s.conflict_behavior)))
         conflict.currentIndexChanged.connect(lambda _: self._save(conflict_behavior=conflict.currentData()))
@@ -170,7 +170,7 @@ class SettingsPage(Page):
         cd.setToolTip("Deleting always requires confirmation")
         v.addWidget(group(
             setting_row("Destination folders", "Folder names created inside the folder you organize.", gw, stacked=True),
-            setting_row("When a file name already exists", "FileMind never overwrites a file silently.", conflict),
+            setting_row("When a file name already exists", "FileMind never overwrites a file. The preview always shows what will happen.", conflict),
             setting_row("Confirm before moving files", "Show a summary before approved moves run.", cm),
             setting_row("Confirm before deleting", "Always on. This protects you from accidental data loss.", cd),
         ))

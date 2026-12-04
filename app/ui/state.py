@@ -10,6 +10,7 @@ from app.core.content_indexer import ContentIndexer
 from app.core.duplicate_detector import DuplicateDetector, RemovalPlan
 from app.core.extractors import INDEXABLE_EXTS
 from app.core.file_operations import move_to_recycle_bin
+from app.core import operations
 from app.core.scanner import ScanOptions
 from app.core.video_matcher import VideoMatcher
 from app.database.database import Database
@@ -140,9 +141,27 @@ class AppState(QObject):
                                lambda cancel, prog: ContentIndexer(self.db).run(max_bytes, cancel, prog))
 
     def start_trash(self, plan: RemovalPlan) -> bool:
-        files = plan.files
+        return self.start_trash_files(plan.files)
+
+    def start_trash_files(self, files) -> bool:
+        files = list(files)
         return self.start_task("trash", "Moving files to the Recycle Bin",
-                               lambda cancel, prog: move_to_recycle_bin(files, self.db, cancel, prog))
+                               lambda cancel, prog: operations.trash_files(self.db, files, cancel, prog))
+
+    def start_operation(self, kind: str, title: str, items, on_conflict: str | None = None) -> bool:
+        """Run approved move/copy/rename items. ``kind``: organize | move | copy | rename."""
+        conflict = on_conflict or get_settings().conflict_behavior
+        conflict = "skip" if conflict == "skip" else "keep_both"
+        return self.start_task(kind, title, lambda cancel, prog: operations.run_items(
+            self.db, kind, title, list(items), cancel, prog, conflict))
+
+    def start_undo(self, batch_id: int) -> bool:
+        return self.start_task("undo", "Undoing the last operation",
+                               lambda cancel, prog: operations.undo_batch(self.db, batch_id, cancel, prog))
+
+    def start_categorize(self, ids: list[int], category: str | None) -> bool:
+        return self.start_task("categorize", "Updating categories",
+                               lambda cancel, prog: operations.categorize_files(self.db, list(ids), category))
 
     def _cleanup(self, t) -> None:
         self._alive.discard(t)

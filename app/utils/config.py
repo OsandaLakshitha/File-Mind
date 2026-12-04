@@ -11,7 +11,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 APP_NAME = "FileMind"
-APP_VERSION = "0.3.2"
+APP_VERSION = "0.4.0"
 
 DEFAULT_DESTINATIONS: dict[str, str] = {
     "documents": "Documents",
@@ -57,7 +57,7 @@ class Settings:
     max_index_size_mb: int = 25
     background_scanning: bool = False     # reserved: live file watching arrives in Phase 5
     index_contents: bool = True           # index PDF/DOCX/TXT text after each scan
-    conflict_behavior: str = "keep_both"  # keep_both | skip | ask
+    conflict_behavior: str = "keep_both"  # keep_both | skip   (never overwrite)
     confirm_moves: bool = True
     destinations: dict[str, str] = field(default_factory=lambda: dict(DEFAULT_DESTINATIONS))
 

@@ -1,6 +1,6 @@
 # FileMind
 
-A local-first, native Windows file manager built with Python and PySide6. **Status: Phase 3 of 6 — scanning, duplicate detection, content search and file inspector are real. Only the Organizer still shows labelled sample data.**
+A local-first, native Windows file manager built with Python and PySide6. **Status: Phase 4 of 6 — everything in the sidebar is now real. Phase 5 (analytics polish, performance) and Phase 6 (packaging) remain, plus the theme/appearance pass.**
 
 ## Run
 
@@ -42,7 +42,7 @@ Rules: `core` never imports Qt; the UI never touches the filesystem directly; he
 | 1 | Architecture, design system, window, all 8 pages, settings persistence | **Done** |
 | 2 | Scanner, categorizer wiring, SQLite, live dashboard | **Done** |
 | 3 | Duplicate detection, FTS5 search, file inspector (hash, EXIF, PDF) | **Done** |
-| 4 | Organizer execution + undo, bulk operations | Not started |
+| 4 | Organizer execution + undo, bulk operations | **Done** |
 | 5 | Real analytics, performance, wider tests | Not started |
 | 6 | PyInstaller, .ico, installer | Not started |
 
@@ -75,3 +75,12 @@ Controls for unfinished features are disabled and say which phase delivers them.
 * **Same video, different files** (`core/video_matcher.py`, `core/media.py`): Duplicates → *Similar videos*. FileMind reads each video's length and size with ffmpeg, then — only for videos whose length matches another's (±2 s or 2 %) — compares small fingerprints of six frames taken at fixed fractions of the runtime. Different names, containers, resolutions and bitrates still match; different episodes and black/flat frames do not. Results are cached in SQLite. Nothing is modified; removal uses the same verified plan, Recycle-Bin-only path and confirmation as identical files, plus an extra acknowledgement because these files aren't byte-identical.
 * ffmpeg is taken from the system PATH or the `imageio-ffmpeg` package (`python -m pip install imageio-ffmpeg`). Phase 6 packaging must bundle that binary.
 * Fixed: *Calculate SHA-256* raised `OverflowError` for files over 2 GB (a 32-bit Qt signal carried byte counts).
+
+## Phase 4 notes
+
+* **Smart Organizer** (`core/organizer.py`, `ui/pages/organizer.py`): lists the *top level* of a folder and proposes a destination subfolder per file (folder names come from Settings → Organization). Folders, links, system files, temp/unfinished downloads and files touched in the last minute are ignored. Nothing is pre-approved; you tick rows, confirm a summary, and only then does anything move.
+* **Never overwrites** (`core/operations.py`): `safe_move`/`safe_copy` refuse to replace an existing file (POSIX uses an atomic hard-link step, Windows relies on `rename` failing); conflicts get a visible rename (`name (2).ext`) or are skipped, per Settings. A file that changed after the preview is left alone. Cross-volume moves are copy → verify size → delete.
+* **Everything is logged and undoable**: each success is written to the `operations` table as it happens, so a cancelled batch can still be undone. Undo moves files back newest-first, refuses files modified since, never clobbers (a taken spot gets `name (restored).ext`), removes only folders FileMind created, and trashes copies it made. Deletion is Recycle-Bin-only and is *not* undoable here — restore from the Recycle Bin.
+* **Bulk actions** (All Files → select rows): Rename (find/replace, prefix/suffix, numbering, capitals; live preview; blocked while any name is invalid or conflicting), Move to, Copy to, Category (manual categories survive rescans; "Reset to automatic"), Delete (preview → Recycle Bin).
+* Renaming `a→b` where `b` is another selected file is refused (no name swaps), which keeps every rename safe to apply in any order.
+* Clearing the index (Settings → Privacy) keeps the operation history so undo still works.

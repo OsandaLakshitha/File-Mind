@@ -111,7 +111,8 @@ class ScanStrip(QFrame):
         self.bar.start() if scanning else self.bar.stop()
         self.show()
 
-    TASK_ICON = {"duplicates": "copy", "videos": "video", "index": "search", "trash": "trash"}
+    TASK_ICON = {"duplicates": "copy", "videos": "video", "index": "search", "trash": "trash", "organize": "layers",
+                 "move": "folder-open", "copy": "copy", "rename": "files", "undo": "undo", "categorize": "grid"}
 
     def _task_started(self, kind: str, title: str) -> None:
         self._show(self.TASK_ICON.get(kind, "refresh"), "accent", f"{title} …", True)

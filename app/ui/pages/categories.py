@@ -94,6 +94,8 @@ class CategoriesPage(Page):
             while card.lay.count() > 1:
                 it = card.lay.takeAt(1)
                 if it.widget():
+                    it.widget().hide()
+                    it.widget().setParent(None)
                     it.widget().deleteLater()
             if not items:
                 card.lay.addWidget(label(f"No {cat.label.lower()} files indexed.", "caption"))

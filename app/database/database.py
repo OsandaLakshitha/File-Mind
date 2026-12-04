@@ -11,7 +11,7 @@ from pathlib import Path
 from typing import Iterable, Sequence
 
 from app.core.categorizer import Category
-from app.database.models import DuplicateGroup, FileFilter, FileRecord, ScanRecord
+from app.database.models import BatchRecord, DuplicateGroup, FileFilter, FileRecord, OpRecord, ScanRecord
 
 log = logging.getLogger(__name__)
 
@@ -79,6 +79,30 @@ MIGRATIONS: list[str] = [
         height INTEGER NOT NULL DEFAULT 0,
         fp TEXT
     );
+    """,
+    """
+    ALTER TABLE files ADD COLUMN manual INTEGER NOT NULL DEFAULT 0;
+    CREATE TABLE op_batches (
+        id INTEGER PRIMARY KEY,
+        created REAL NOT NULL,
+        kind TEXT NOT NULL,
+        title TEXT NOT NULL,
+        total INTEGER NOT NULL DEFAULT 0,
+        undone INTEGER NOT NULL DEFAULT 0,
+        undoable INTEGER NOT NULL DEFAULT 1
+    );
+    CREATE TABLE operations (
+        id INTEGER PRIMARY KEY,
+        batch_id INTEGER NOT NULL REFERENCES op_batches(id) ON DELETE CASCADE,
+        kind TEXT NOT NULL,
+        src TEXT NOT NULL,
+        dst TEXT NOT NULL,
+        size INTEGER NOT NULL DEFAULT 0,
+        mtime REAL NOT NULL DEFAULT 0,
+        status TEXT NOT NULL DEFAULT 'done',
+        note TEXT NOT NULL DEFAULT ''
+    );
+    CREATE INDEX idx_ops_batch ON operations(batch_id);
     """,
 ]
 
@@ -194,7 +218,8 @@ class Database:
         with c:
             c.executemany("INSERT INTO files(path,folder,name,ext,size,created,modified,category,cloud,last_seen_scan) "
                           "VALUES (?,?,?,?,?,?,?,?,?,?)", new)
-            c.executemany("UPDATE files SET folder=?,name=?,ext=?,size=?,created=?,modified=?,category=?,cloud=?,"
+            c.executemany("UPDATE files SET folder=?,name=?,ext=?,size=?,created=?,modified=?,"
+                          "category=CASE WHEN manual=1 THEN category ELSE ? END,cloud=?,"
                           "last_seen_scan=? WHERE path=?", changed)
             c.executemany("UPDATE files SET last_seen_scan=? WHERE path=?", same)
         return len(new), len(changed)
@@ -473,3 +498,124 @@ class Database:
         """(videos indexed, videos with a usable length)"""
         n = self.conn().execute("SELECT COUNT(*) FROM files WHERE category='videos' AND cloud=0").fetchone()[0]
         return n, len(self.video_infos())
+
+    # -- operations history / undo -------------------------------------------------
+    def begin_batch(self, kind: str, title: str, undoable: bool = True) -> int:
+        c = self.conn()
+        with c:
+            return c.execute("INSERT INTO op_batches(created,kind,title,undoable) VALUES (?,?,?,?)",
+                             (time.time(), kind, title, 1 if undoable else 0)).lastrowid
+
+    def log_op(self, batch_id: int, kind: str, src: str, dst: str, size: int = 0, mtime: float = 0.0,
+               note: str = "") -> int:
+        c = self.conn()
+        with c:
+            return c.execute("INSERT INTO operations(batch_id,kind,src,dst,size,mtime,note) VALUES (?,?,?,?,?,?,?)",
+                             (batch_id, kind, src, dst, size, mtime, note)).lastrowid
+
+    def finish_batch(self, batch_id: int, total: int, title: str | None = None) -> None:
+        c = self.conn()
+        with c:
+            c.execute("UPDATE op_batches SET total=?, title=COALESCE(?, title) WHERE id=?", (total, title, batch_id))
+
+    def delete_batch(self, batch_id: int) -> None:
+        c = self.conn()
+        with c:
+            c.execute("DELETE FROM op_batches WHERE id=?", (batch_id,))
+
+    def recent_batches(self, limit: int = 8) -> list[BatchRecord]:
+        return [BatchRecord(r["id"], datetime.fromtimestamp(r["created"]), r["kind"], r["title"], r["total"],
+                            bool(r["undone"]), bool(r["undoable"])) for r in self.conn().execute(
+            "SELECT * FROM op_batches WHERE total > 0 ORDER BY id DESC LIMIT ?", (limit,))]
+
+    def get_batch(self, batch_id: int) -> BatchRecord | None:
+        r = self.conn().execute("SELECT * FROM op_batches WHERE id=?", (batch_id,)).fetchone()
+        return BatchRecord(r["id"], datetime.fromtimestamp(r["created"]), r["kind"], r["title"], r["total"],
+                           bool(r["undone"]), bool(r["undoable"])) if r else None
+
+    def batch_ops(self, batch_id: int, status: str | None = None) -> list[OpRecord]:
+        sql, params = "SELECT * FROM operations WHERE batch_id=?", [batch_id]
+        if status:
+            sql, params = sql + " AND status=?", [*params, status]
+        return [OpRecord(r["id"], r["batch_id"], r["kind"], r["src"], r["dst"], r["size"], r["mtime"], r["status"],
+                         r["note"]) for r in self.conn().execute(sql + " ORDER BY id", params)]
+
+    def mark_op(self, op_id: int, status: str) -> None:
+        c = self.conn()
+        with c:
+            c.execute("UPDATE operations SET status=? WHERE id=?", (status, op_id))
+
+    def mark_batch_undone(self, batch_id: int) -> None:
+        c = self.conn()
+        with c:
+            c.execute("UPDATE op_batches SET undone=1 WHERE id=?", (batch_id,))
+
+    # -- keeping the index in step with changes made on disk -------------------------
+    def file_by_path(self, path: str) -> FileRecord | None:
+        r = self.conn().execute("SELECT * FROM files WHERE path=?", (path,)).fetchone()
+        return _record(r) if r else None
+
+    def relocate_file(self, old: str, new: str, category: str | None = None) -> bool:
+        """Point an indexed file at its new path (id, hashes and content index are kept)."""
+        import ntpath
+        c = self.conn()
+        with c:
+            row = c.execute("SELECT id FROM files WHERE path=?", (old,)).fetchone()
+            if not row:
+                return False
+            name = os.path.basename(new)
+            ext = ntpath.splitext(name)[1].lstrip(".").lower()
+            c.execute("DELETE FROM files WHERE path=? AND id!=?", (new, row[0]))      # stale row at the target
+            c.execute("UPDATE files SET path=?, folder=?, name=?, ext=?, "
+                      "category=CASE WHEN manual=1 OR ? IS NULL THEN category ELSE ? END WHERE id=?",
+                      (new, os.path.dirname(new), name, ext, category, category, row[0]))
+        return True
+
+    def forget_path(self, path: str) -> None:
+        if self.fts_available:
+            r = self.conn().execute("SELECT id FROM files WHERE path=?", (path,)).fetchone()
+            if r:
+                self.delete_files([r[0]])
+                return
+        c = self.conn()
+        with c:
+            c.execute("DELETE FROM files WHERE path=?", (path,))
+
+    def index_file(self, path: str) -> bool:
+        """Add a file created by FileMind (e.g. a copy) to the index without a full scan."""
+        import ntpath
+        from app.core.categorizer import categorize
+        try:
+            st = os.stat(path)
+        except OSError:
+            return False
+        name = os.path.basename(path)
+        row = (path, os.path.dirname(path), name, ntpath.splitext(name)[1].lstrip(".").lower(), st.st_size,
+               getattr(st, "st_birthtime", st.st_ctime), st.st_mtime, categorize(name).value, 0)
+        self.upsert_batch([row], 0)
+        return True
+
+    def manual_categories(self, paths: Sequence[str]) -> dict[str, str]:
+        """{lower-cased path: category} for files whose category the user set by hand."""
+        out: dict[str, str] = {}
+        for i in range(0, len(paths), 500):
+            chunk = list(paths[i:i + 500])
+            marks = ",".join("?" * len(chunk))
+            for r in self.conn().execute(f"SELECT path, category FROM files WHERE manual=1 AND path IN ({marks})", chunk):
+                out[r[0].lower()] = r[1]
+        return out
+
+    def category_state(self, file_id: int) -> tuple[str, int] | None:
+        r = self.conn().execute("SELECT category, manual FROM files WHERE id=?", (file_id,)).fetchone()
+        return (r[0], r[1]) if r else None
+
+    def set_category(self, file_id: int, category: str, manual: bool) -> None:
+        c = self.conn()
+        with c:
+            c.execute("UPDATE files SET category=?, manual=? WHERE id=?", (category, 1 if manual else 0, file_id))
+
+    def set_category_by_path(self, path: str, category: str, manual: bool) -> bool:
+        c = self.conn()
+        with c:
+            return c.execute("UPDATE files SET category=?, manual=? WHERE path=?",
+                             (category, 1 if manual else 0, path)).rowcount > 0

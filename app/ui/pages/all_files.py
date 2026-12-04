@@ -5,10 +5,13 @@ import threading
 
 from PySide6.QtCore import QAbstractTableModel, QItemSelectionModel, QModelIndex, QSize, QThreadPool, QTimer, Qt
 from PySide6.QtGui import QGuiApplication
-from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLineEdit, QScrollArea, QTableView,
+from PySide6.QtWidgets import (QAbstractItemView, QComboBox, QHBoxLayout, QHeaderView, QLineEdit, QFileDialog, QFrame, QMenu, QMessageBox, QScrollArea, QTableView,
                                QVBoxLayout, QWidget)
 
 from app.core.categorizer import Category
+from app.core.file_operations import recycle_bin_available
+from app.core.operations import OpItem, plan_transfer
+from app.core.scanner import is_protected
 from app.core.duplicate_detector import hash_file_cached
 from app.core.file_operations import reveal_in_file_manager
 from app.core.inspector import IMAGE_EXTS, read_metadata
@@ -19,9 +22,11 @@ from app.ui.components.empty import no_data_card
 from app.ui.components.page import Page
 from app.ui.components.scan_strip import make_scan_button
 from app.ui.components.widgets import Button, Card, EmptyState, TintedIcon, clear_layout, divider, label
+from app.ui.dialogs.bulk_dialogs import BulkRenameDialog, PreviewDialog
 from app.ui.state import AppState
 from app.ui.theme import CATEGORY_COLORS, theme
 from app.workers.job import Job, JobSignals
+from app.utils.config import get_settings
 from app.utils.helpers import format_date, format_size
 
 COLUMNS = ["Name", "Kind", "Size", "Modified", "Location"]
@@ -134,10 +139,7 @@ class Inspector(Card):
             self._cancel.set()
         self._cancel = None
         self._meta_box = self._hash_box = None
-        while self._host.count():
-            it = self._host.takeAt(0)
-            if it.widget():
-                it.widget().deleteLater()
+        clear_layout(self._host)
 
     def clear(self) -> None:
         self._begin()
@@ -148,7 +150,9 @@ class Inspector(Card):
         self._begin()
         self._host.addWidget(label(f"{len(recs)} items selected", "section"))
         self._host.addWidget(label(f"{format_size(sum(r.size for r in recs))} in total", "caption"))
-        self._host.addWidget(label("Bulk rename, move, copy and delete arrive in Phase 4.", "faint", wrap=True))
+        self._host.addWidget(label("Use the actions above the table to rename, move, copy, recategorize or delete "
+                                   "these files.", "faint", wrap=True))
+        self._host.addStretch(1)
 
     def show_record(self, r: FileRecord) -> None:
         self._begin()
@@ -213,6 +217,7 @@ class Inspector(Card):
             self._host.addWidget(show, 0, Qt.AlignLeft)
             if not r.cloud and (r.ext in IMAGE_EXTS or r.ext == "pdf"):
                 self._start(lambda cancel, prog: read_metadata(r.path, r.ext), "meta")
+        self._host.addStretch(1)
 
     # -- jobs --------------------------------------------------------------------
     def _start(self, fn, kind: str) -> None:
@@ -278,6 +283,50 @@ class Inspector(Card):
             self._hash_box.addWidget(label(f"Could not read file: {message}", "caption", wrap=True))
 
 
+class BulkBar(QFrame):
+    """Appears when files are selected. Every action previews first; moves/renames are undoable."""
+
+    def __init__(self, page: "AllFilesPage") -> None:
+        super().__init__()
+        self.page = page
+        self.setObjectName("notice")
+        lay = QHBoxLayout(self)
+        lay.setContentsMargins(14, 8, 10, 8)
+        lay.setSpacing(8)
+        self.text = label("", "rowTitle")
+        lay.addWidget(self.text, 1)
+        self.buttons: list[Button] = []
+        for text, icon, fn, variant in (("Rename…", "files", page.bulk_rename, "default"),
+                                        ("Move to…", "folder-open", lambda: page.bulk_transfer("move"), "default"),
+                                        ("Copy to…", "copy", lambda: page.bulk_transfer("copy"), "default")):
+            b = Button(text, variant, icon)
+            b.clicked.connect(fn)
+            lay.addWidget(b)
+            self.buttons.append(b)
+        self.cat_btn = Button("Category", "default", "grid")
+        menu = QMenu(self.cat_btn)
+        for c in Category:
+            menu.addAction(c.label, lambda c=c: page.bulk_category(c.value))
+        menu.addSeparator()
+        menu.addAction("Reset to automatic", lambda: page.bulk_category(None))
+        self.cat_btn.setMenu(menu)
+        lay.addWidget(self.cat_btn)
+        self.buttons.append(self.cat_btn)
+        d = Button("Delete…", "danger", "trash")
+        d.clicked.connect(page.bulk_delete)
+        lay.addWidget(d)
+        self.buttons.append(d)
+        self.hide()
+
+    def set_selection(self, n: int, size: int) -> None:
+        self.text.setText(f"{n:,} selected  ·  {format_size(size)}")
+        self.setVisible(n > 0)
+
+    def set_busy(self, busy: bool) -> None:
+        for b in self.buttons:
+            b.setEnabled(not busy)
+
+
 class AllFilesPage(Page):
     def __init__(self, state: AppState) -> None:
         super().__init__("All Files", "Everything FileMind has indexed.", scroll=False,
@@ -310,6 +359,9 @@ class AllFilesPage(Page):
         bar.addStretch(1)
         bar.addWidget(self.count)
         outer.addLayout(bar)
+        self.bulk = BulkBar(self)
+        outer.addWidget(self.bulk)
+        state.busy_changed.connect(self.bulk.set_busy)
 
         row = QHBoxLayout()
         row.setSpacing(14)
@@ -366,8 +418,14 @@ class AllFilesPage(Page):
         self.count.setText(f"{m.total:,} files · {format_size(m.total_size)}" if m.total
                            else "No files match")
 
+    def _selected(self) -> list[FileRecord]:
+        rows = sorted(i.row() for i in self.table.selectionModel().selectedRows())     # table order
+        return [self.model.record(r) for r in rows]
+
     def _on_select(self) -> None:
-        recs = [self.model.record(i.row()) for i in self.table.selectionModel().selectedRows()]
+        recs = self._selected()
+        self.bulk.set_selection(len(recs), sum(r.size for r in recs))
+        self.bulk.set_busy(self.state.busy)
         if not recs:
             self.inspector.clear()
         elif len(recs) == 1:
@@ -394,3 +452,74 @@ class AllFilesPage(Page):
                 self.table.selectionModel().select(idx, QItemSelectionModel.ClearAndSelect | QItemSelectionModel.Rows)
                 self.table.scrollTo(idx, QAbstractItemView.PositionAtCenter)
                 return
+
+    # -- bulk operations (each previews first; none overwrite; moves/renames/categories are undoable) --------
+    def bulk_rename(self) -> None:
+        recs = self._selected()
+        if not recs:
+            return
+        by_path = {r.path: r for r in recs}
+        dlg = BulkRenameDialog(self, [(r.path, r.name) for r in recs])
+        if not dlg.exec():
+            return
+        items = [OpItem("rename", src, dst, by_path[src].size, by_path[src].modified.timestamp())
+                 for src, dst in dlg.items()]
+        self.state.start_operation("rename", f"Renamed {len(items)} files", items)
+
+    def bulk_transfer(self, kind: str) -> None:
+        recs = self._selected()
+        if not recs:
+            return
+        verb = "Move" if kind == "move" else "Copy"
+        dest = QFileDialog.getExistingDirectory(self, f"{verb} {len(recs)} files to…", os.path.dirname(recs[0].path))
+        if not dest:
+            return
+        if is_protected(dest) or os.path.dirname(os.path.abspath(dest)) == os.path.abspath(dest):
+            QMessageBox.warning(self, "Protected location",
+                                "FileMind won’t write into system folders or the root of a drive. Choose another folder.")
+            return
+        settings = get_settings()
+        plan = plan_transfer(recs, dest, kind, settings.conflict_behavior)
+        if not plan.items:
+            QMessageBox.information(self, f"Nothing to {verb.lower()}",
+                                    "\n".join(f"{n}: {why}" for n, why in plan.skipped[:8]) or "No files to process.")
+            return
+        if settings.confirm_moves or plan.skipped or plan.renamed:
+            rows = [(os.path.basename(i.src), os.path.basename(i.dst),
+                     "renamed — name already exists" if os.path.basename(i.src) != os.path.basename(i.dst) else "")
+                    for i in plan.items]
+            dlg = PreviewDialog(self, f"Review before {verb.lower()}ing", f"{verb} {len(plan.items):,} file"
+                                f"{'s' if len(plan.items) != 1 else ''}?",
+                                f"Destination: {dest}. Existing files are never overwritten."
+                                + ("" if kind == "copy" else " You can undo this afterwards."),
+                                ["File", "Saved as", "Note"], rows, f"{verb} {len(plan.items):,} Files",
+                                "folder-open" if kind == "move" else "copy",
+                                [f"{n}: {why}" for n, why in plan.skipped])
+            if not dlg.exec():
+                return
+        self.state.start_operation(kind, f"{verb[:-1] + 'ed' if verb == 'Move' else 'Copied'} {len(plan.items)} files to "
+                                   f"{os.path.basename(dest.rstrip(chr(92) + '/')) or dest}", plan.items)
+
+    def bulk_category(self, category: str | None) -> None:
+        ids = [r.id for r in self._selected()]
+        if ids:
+            self.state.start_categorize(ids, category)
+
+    def bulk_delete(self) -> None:
+        recs = self._selected()
+        if not recs:
+            return
+        if not recycle_bin_available():
+            QMessageBox.warning(self, "Recycle Bin support is missing",
+                                "FileMind only deletes by moving files to the Recycle Bin, which needs the "
+                                "“send2trash” package. Nothing has been changed.\n\n"
+                                "    python -m pip install send2trash")
+            return
+        dlg = PreviewDialog(self, "Review before deleting", f"Move {len(recs):,} file{'s' if len(recs) != 1 else ''} "
+                            "to the Recycle Bin?",
+                            f"{format_size(sum(r.size for r in recs))} will be freed. Nothing is deleted permanently; "
+                            "you can restore files from the Recycle Bin.",
+                            ["File", "Location", "Size"], [(r.name, r.folder, format_size(r.size)) for r in recs],
+                            "Move to Recycle Bin", "trash")
+        if dlg.exec():
+            self.state.start_trash_files(recs)

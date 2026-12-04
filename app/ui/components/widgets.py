@@ -28,7 +28,10 @@ def clear_layout(layout: QLayout) -> None:
     while layout.count():
         item = layout.takeAt(0)
         if item.widget():
-            item.widget().deleteLater()
+            w = item.widget()
+            w.hide()                 # deleteLater() alone leaves the old widget painted over the new content
+            w.setParent(None)
+            w.deleteLater()
         elif item.layout():
             clear_layout(item.layout())
 
