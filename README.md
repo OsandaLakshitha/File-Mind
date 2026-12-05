@@ -84,3 +84,9 @@ Controls for unfinished features are disabled and say which phase delivers them.
 * **Bulk actions** (All Files → select rows): Rename (find/replace, prefix/suffix, numbering, capitals; live preview; blocked while any name is invalid or conflicting), Move to, Copy to, Category (manual categories survive rescans; "Reset to automatic"), Delete (preview → Recycle Bin).
 * Renaming `a→b` where `b` is another selected file is refused (no name swaps), which keeps every rename safe to apply in any order.
 * Clearing the index (Settings → Privacy) keeps the operation history so undo still works.
+
+## Phase 4.1
+
+* **Fixed**: clicking a category tile raised `AttributeError: 'NoneType' object has no attribute 'deleteLater'` (a layout item's `widget()` was read three times and is `None` after the first `setParent(None)`).
+* New `tests/test_pages_smoke.py` opens every page, clicks every category tile, selects rows, searches, switches modes and the theme, and fails on *any* unhandled exception.
+* **Smart Organizer** now explains itself: what it does, how many files go where, and — when it finds nothing — why (it only sorts loose files directly inside the chosen folder, not inside subfolders). Long notices now wrap instead of widening the page.

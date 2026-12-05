@@ -147,8 +147,8 @@ class Notice(QFrame):
         lay = QHBoxLayout(self)
         lay.setContentsMargins(12, 8, 14, 8)
         lay.setSpacing(10)
-        lay.addWidget(IconLabel("info", "text2", 16))
-        lay.addWidget(label(text, "caption"), 1)
+        lay.addWidget(IconLabel("info", "text2", 16), 0, Qt.AlignTop)
+        lay.addWidget(label(text, "caption", wrap=True), 1)     # must wrap, or it widens the whole page
 
 
 class Segmented(QFrame):

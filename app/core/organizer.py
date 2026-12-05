@@ -50,6 +50,7 @@ class OrganizePlan:
     folder: str
     rows: list[OrganizeRow] = field(default_factory=list)
     ignored: list[tuple[str, str]] = field(default_factory=list)
+    subfolders: int = 0          # not searched: the organizer only sorts loose files at the top level
 
 
 def plan_organize(folder: str, destinations: dict[str, str] | None = None, conflict_behavior: str = "keep_both",
@@ -69,8 +70,11 @@ def plan_organize(folder: str, destinations: dict[str, str] | None = None, confl
         entries = sorted(it, key=lambda e: e.name.lower())
     for e in entries:
         try:
-            if e.is_symlink() or e.is_dir(follow_symlinks=False):
-                continue                                           # only loose files; never folders or links
+            if e.is_symlink():
+                continue
+            if e.is_dir(follow_symlinks=False):
+                plan.subfolders += 1                               # only loose files; never folders or links
+                continue
             st = e.stat(follow_symlinks=False)
         except OSError as exc:
             plan.ignored.append((e.name, f"cannot read ({exc.strerror or exc})"))

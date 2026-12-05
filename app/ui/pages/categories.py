@@ -92,11 +92,11 @@ class CategoriesPage(Page):
             (self.recent, self.db.recent(6, "created", cat), lambda f: relative_time(f.created)),
         ):
             while card.lay.count() > 1:
-                it = card.lay.takeAt(1)
-                if it.widget():
-                    it.widget().hide()
-                    it.widget().setParent(None)
-                    it.widget().deleteLater()
+                w = card.lay.takeAt(1).widget()          # fetch once: after setParent(None) widget() returns None
+                if w is not None:
+                    w.hide()
+                    w.setParent(None)
+                    w.deleteLater()
             if not items:
                 card.lay.addWidget(label(f"No {cat.label.lower()} files indexed.", "caption"))
             for f in items:

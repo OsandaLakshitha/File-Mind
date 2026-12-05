@@ -221,6 +221,7 @@ def test_plan_organize_proposes_without_touching_disk(tmp_path):
     dest = {r.name: r.folder_name for r in plan.rows}
     assert dest == {"report.pdf": "Documents", "photo.JPG": "Images", "movie.mkv": "Videos", "song.mp3": "Audio",
                     "bundle.zip": "Archives", "setup.exe": "Installers", "main.py": "Other", "mystery.xyz": "Other"}
+    assert plan.subfolders == 1                                # "SomeFolder" was seen but not searched
     reasons = dict(plan.ignored)
     assert {"partial.crdownload", "~$lock.docx", "fresh.pdf"} <= set(reasons) and "SomeFolder" not in reasons
 

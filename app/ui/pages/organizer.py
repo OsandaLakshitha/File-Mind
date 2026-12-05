@@ -10,7 +10,7 @@ from PySide6.QtWidgets import (QAbstractItemView, QFileDialog, QHBoxLayout, QHea
 from app.core.organizer import OrganizePlan, plan_organize
 from app.core.scanner import ProtectedPathError
 from app.ui.components.page import Page
-from app.ui.components.widgets import (Button, Card, ElidedLabel, EmptyState, IconLabel, clear_layout, label)
+from app.ui.components.widgets import (Button, Card, ElidedLabel, EmptyState, IconLabel, Notice, clear_layout, label)
 from app.ui.dialogs.bulk_dialogs import PreviewDialog
 from app.ui.state import AppState
 from app.ui.theme import theme
@@ -28,8 +28,9 @@ class OrganizerPage(Page):
 
     def __init__(self, state: AppState) -> None:
         self.pick_btn = Button("Choose Folder…", "default", "folder-open")
-        super().__init__("Smart Organizer", "Review proposed moves for a folder. You approve every change, "
-                         "and every batch can be undone.", scroll=True, actions=[self.pick_btn])
+        super().__init__("Smart Organizer", "Sorts the loose files in a folder into subfolders by type "
+                         "(Documents, Images, Videos…). You approve every move, and you can undo it.",
+                         scroll=True, actions=[self.pick_btn])
         self.state, self.db = state, state.db
         self.folder = get_settings().default_scan_dir
         self.plan: OrganizePlan | None = None
@@ -95,12 +96,28 @@ class OrganizerPage(Page):
         if not plan.rows:
             c = Card(0)
             c.setMinimumHeight(260)
-            ignored = f" {len(plan.ignored)} item(s) were ignored." if plan.ignored else ""
-            c.lay.addWidget(EmptyState("check", "Nothing to organize",
-                                       "There are no loose files here that need sorting." + ignored,
+            why = ["The Organizer sorts loose files that sit directly inside the chosen folder — it does not look "
+                   "inside subfolders."]
+            if plan.subfolders:
+                why.append(f"This folder has {plan.subfolders} subfolder{'s' if plan.subfolders != 1 else ''} "
+                           "and no loose files, so there is nothing to sort. Try a messier folder such as Downloads.")
+            if plan.ignored:
+                why.append(f"{len(plan.ignored)} item{'s were' if len(plan.ignored) != 1 else ' was'} skipped "
+                           "(unfinished downloads, temp or system files, or files changed in the last minute).")
+            c.lay.addWidget(EmptyState("check", "Nothing to organize here", " ".join(why),
                                        "Choose Another Folder…", self._pick))
             self.content.addWidget(c)
             return
+
+        ready = [r for r in plan.rows if r.approvable]
+        counts: dict[str, int] = {}
+        for r in ready:
+            counts[r.folder_name] = counts.get(r.folder_name, 0) + 1
+        self.content.addWidget(Notice(
+            f"{len(ready)} file{'s' if len(ready) != 1 else ''} can be sorted into {len(counts)} "
+            f"folder{'s' if len(counts) != 1 else ''}: " + "  ·  ".join(f"{n} {k}" for k, n in sorted(counts.items()))
+            + ".  How it works: tick the files you agree with (or press Approve all), then press Move Approved Files. "
+            "Nothing moves before that."))
 
         tools = QHBoxLayout()
         tools.setSpacing(8)
@@ -110,6 +127,8 @@ class OrganizerPage(Page):
         tools.addWidget(a)
         tools.addWidget(b)
         tools.addStretch(1)
+        self.hint = label("Tick files, or press Approve all →", "faint")
+        tools.addWidget(self.hint)
         self.summary = label("", "caption")
         self.summary.setMinimumWidth(120)
         self.summary.setAlignment(Qt.AlignRight | Qt.AlignVCenter)
@@ -187,6 +206,8 @@ class OrganizerPage(Page):
         n = len(self._approved())
         total = sum(r.approvable for r in self.plan.rows)
         self.summary.setText(f"{n} of {total} approved")
+        self.hint.setVisible(n == 0)
+        self.go_btn.setToolTip("" if n else "Tick at least one file first")
         self._sync_buttons()
 
     def _sync_buttons(self) -> None:
@@ -226,9 +247,10 @@ class OrganizerPage(Page):
         self.history.lay.addWidget(t)
         batches = self.db.recent_batches(8)
         if not batches:
-            self.history.lay.addWidget(EmptyState("undo", "No completed operations",
-                                                  "Moves, renames and copies you approve are recorded here, "
-                                                  "with an Undo option."))
+            empty = EmptyState("undo", "No completed operations",
+                               "Moves, renames and copies you approve are recorded here, with an Undo option.")
+            empty.setMinimumHeight(190)
+            self.history.lay.addWidget(empty)
             return
         for b in batches:
             row = QWidget()

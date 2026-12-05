@@ -11,7 +11,7 @@ from pathlib import Path
 log = logging.getLogger(__name__)
 
 APP_NAME = "FileMind"
-APP_VERSION = "0.4.0"
+APP_VERSION = "0.4.1"
 
 DEFAULT_DESTINATIONS: dict[str, str] = {
     "documents": "Documents",
