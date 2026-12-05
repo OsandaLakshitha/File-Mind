@@ -148,6 +148,8 @@ class MainWindow(QMainWindow):
         self.stack.setCurrentWidget(page)
         self.sidebar.set_current(key, animate)
         self._refresh_crumbs()
+        if hasattr(page, "on_show"):
+            page.on_show()
         if key == "files" and payload is not None:
             page.focus_file(payload)
         if changed and animate:

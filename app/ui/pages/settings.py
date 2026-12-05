@@ -117,7 +117,7 @@ class SettingsPage(Page):
         v.addWidget(group(
             setting_row("Appearance", "Match your system or choose a theme.", seg),
             setting_row("On startup", "Which page FileMind shows when it opens.", startup),
-            setting_row("Default scan directory", "Used by the organizer and as the first folder to scan.", box, stacked=True),
+            setting_row("Default scan directory", "Where the folder pickers start, and the Organizer’s fallback when you haven’t scanned anything.", box, stacked=True),
         ))
 
     def _scanning(self, v: QVBoxLayout) -> None:

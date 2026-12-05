@@ -24,7 +24,7 @@ class Page(QWidget):
         titles = QVBoxLayout()
         titles.setSpacing(2)
         titles.addWidget(label(title, "title"))
-        self.subtitle = label(subtitle, "subtitle")
+        self.subtitle = label(subtitle, "subtitle", wrap=True)
         titles.addWidget(self.subtitle)
         h.addLayout(titles, 1)
         for a in actions or []:

@@ -90,3 +90,8 @@ Controls for unfinished features are disabled and say which phase delivers them.
 * **Fixed**: clicking a category tile raised `AttributeError: 'NoneType' object has no attribute 'deleteLater'` (a layout item's `widget()` was read three times and is `None` after the first `setParent(None)`).
 * New `tests/test_pages_smoke.py` opens every page, clicks every category tile, selects rows, searches, switches modes and the theme, and fails on *any* unhandled exception.
 * **Smart Organizer** now explains itself: what it does, how many files go where, and — when it finds nothing — why (it only sorts loose files directly inside the chosen folder, not inside subfolders). Long notices now wrap instead of widening the page.
+
+## Phase 4.2
+
+* **Smart Organizer folder**: the Organizer used to read its folder once at startup from Settings, independent of what you scanned, and its "Move to" column showed only `Documents\` (which looks like your Windows Documents folder). Now it defaults to the folder you scanned most recently, shows the folder in a selector at the top (recent scans, the Settings default, or any folder you choose), re-checks every time the page is opened, shows full destinations (`<folder>\Documents\`) and states in the confirmation that subfolders are created *inside* that folder. History rows have a **Show** button that opens the result in Explorer.
+* Regression tests (`tests/test_organizer_folder.py`) reproduce the reported setup — a "Documents" parent with its own loose files, a test folder inside it, and a wrong Settings default — and assert that sorting touches only the scanned folder.

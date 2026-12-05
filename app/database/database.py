@@ -619,3 +619,9 @@ class Database:
         with c:
             return c.execute("UPDATE files SET category=?, manual=? WHERE path=?",
                              (category, 1 if manual else 0, path)).rowcount > 0
+
+    def recent_scan_roots(self, limit: int = 6) -> list[str]:
+        """Folders the user scanned, most recent first."""
+        return [r[0] for r in self.conn().execute(
+            "SELECT root, MAX(id) m FROM scans WHERE status IN ('completed','cancelled') "
+            "GROUP BY root ORDER BY m DESC LIMIT ?", (limit,))]
